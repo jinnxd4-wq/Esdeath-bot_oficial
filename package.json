@@ -1,0 +1,58 @@
+{
+  "name": "nightdrive-bot",
+  "version": "2.0.3",
+  "description": "Bot de WhatsApp Esdeath desarrollado por Jinn",
+  "main": "main.js",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "prestart": "npm install --omit=dev",
+    "postinstall": "echo Dependencias listas",
+    "boot": "node index.js"
+  },
+  "author": {
+    "name": "Jinn",
+    "phone": "5354185002"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "node-cron": "^3.0.3",
+    "@napi-rs/canvas": "^0.1.68",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "axios": "^1.7.0",
+    "form-data": "^4.0.0",
+    "adm-zip": "^0.5.10",
+    "cfonts": "^3.3.1",
+    "chalk": "^4.1.2",
+    "chess.js": "^1.4.0",
+    "dotenv": "^16.4.5",
+    "ffmpeg-static": "^5.2.0",
+    "got-scraping": "^3.2.15",
+    "node-fetch": "^3.3.2",
+    "node-webpmux": "^3.1.3",
+    "pino": "^10.3.1",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "readline-sync": "^1.4.10",
+    "silent-akinator-pro": "^4.0.3",
+    "yt-search": "^2.13.1",
+    "express": "^4.21.2",
+    "ejs": "^3.1.10",
+    "express-session": "^1.18.1",
+    "passport": "^0.7.0",
+    "passport-local": "^1.0.0",
+    "passport-google-oauth20": "^2.0.0",
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  },
+  "overrides": {
+    "libsignal": "npm:libsignal@^6.0.0"
+  }
+}

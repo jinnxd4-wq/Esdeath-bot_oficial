@@ -1,0 +1,48 @@
+# Dependencias
+node_modules/
+npm-debug.log*
+yarn-error.log*
+package-lock.json
+
+# Variables de entorno y secretos (NUNCA subir)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+
+# Sesiones de WhatsApp (crítico)
+auth_info/
+auth_info_subbots/
+**/creds.json
+**/app-state-sync*
+session*/
+
+# Datos locales del bot
+data/
+*.db
+*.sqlite
+*.sqlite3
+database.sqlite
+
+# Logs y temporales
+logs/
+*.log
+tmp/
+temp/
+.cache/
+.wwebjs_cache/
+
+# Sistema / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+Thumbs.db
+
+# Build / deploy
+.dist/
+build/
+coverage/

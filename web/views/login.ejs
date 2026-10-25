@@ -1,0 +1,34 @@
+<%- include('partials/head') %>
+
+<div class="card auth-card">
+  <div class="auth-ornament">❄</div>
+  <div class="auth-title-sub">WhatsApp Bot Panel</div>
+  <h1 style="text-align:center">Iniciar sesión</h1>
+  <p class="subtitle" style="text-align:center">Entra con tu cuenta o con Google si está disponible.</p>
+
+  <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
+  <% if (typeof success !== 'undefined' && success) { %><div class="alert alert-ok"><%= success %></div><% } %>
+
+  <% if (typeof googleEnabled !== 'undefined' && googleEnabled) { %>
+    <a class="btn btn-google btn-block" href="/auth/google">Continuar con Google</a>
+    <div class="divider">o con correo</div>
+  <% } %>
+
+  <form class="form" method="post" action="/login" autocomplete="on" style="max-width:100%">
+    <div>
+      <label for="email">Correo electrónico</label>
+      <input id="email" name="email" type="email" required placeholder="tu@correo.com" autocomplete="email" />
+    </div>
+    <div>
+      <label for="password">Contraseña</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password" />
+    </div>
+    <button class="btn btn-primary btn-block" type="submit">Entrar</button>
+  </form>
+
+  <p class="muted-link" style="margin-top:1.3rem">
+    ¿No tienes cuenta? <a href="/register">Regístrate primero</a>
+  </p>
+</div>
+
+<%- include('partials/foot') %>

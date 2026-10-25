@@ -1,0 +1,44 @@
+<%- include('partials/head') %>
+
+<div class="card auth-card">
+  <div class="auth-ornament">❄</div>
+  <div class="auth-title-sub">WhatsApp Bot Panel</div>
+  <h1 style="text-align:center">Crear cuenta</h1>
+  <p class="subtitle" style="text-align:center">Únete a Esdeath. Disponible en todos los países, incluida Cuba.</p>
+
+  <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
+  <% if (typeof success !== 'undefined' && success) { %><div class="alert alert-ok"><%= success %></div><% } %>
+
+  <div class="alert alert-info">En redes restringidas usa <strong>correo y contraseña</strong>. Google puede no estar disponible.</div>
+
+  <% if (typeof googleEnabled !== 'undefined' && googleEnabled) { %>
+    <a class="btn btn-google btn-block" href="/auth/google">Continuar con Google</a>
+    <div class="divider">o con correo</div>
+  <% } %>
+
+  <form class="form" method="post" action="/register" autocomplete="on" style="max-width:100%">
+    <div>
+      <label for="name">Nombre</label>
+      <input id="name" name="name" type="text" placeholder="Cómo te llamamos" maxlength="40" />
+    </div>
+    <div>
+      <label for="email">Correo electrónico</label>
+      <input id="email" name="email" type="email" required placeholder="tu@correo.com" autocomplete="email" />
+    </div>
+    <div>
+      <label for="password">Contraseña (mín. 8)</label>
+      <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password" />
+    </div>
+    <div>
+      <label for="password2">Repetir contraseña</label>
+      <input id="password2" name="password2" type="password" required minlength="8" autocomplete="new-password" />
+    </div>
+    <button class="btn btn-primary btn-block" type="submit">Registrarme ❄</button>
+  </form>
+
+  <p class="muted-link" style="margin-top:1.3rem">
+    ¿Ya tienes cuenta? <a href="/login">Inicia sesión</a>
+  </p>
+</div>
+
+<%- include('partials/foot') %>

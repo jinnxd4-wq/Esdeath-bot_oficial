@@ -1,0 +1,139 @@
+<%- include('partials/head') %>
+
+<div class="card" style="max-width:560px;margin:0 auto">
+  <h1>Vincular sub-bot</h1>
+  <p class="subtitle">Slots: <strong><%= used %> / <%= slots %></strong>
+    <% if (premium) { %> · <span class="badge badge-premium">🔥 Premium</span><% } %>
+  </p>
+
+  <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
+
+  <% if (pairing) { %>
+    <div class="alert alert-info">
+      Ingresa este código en WhatsApp antes de que expire (~1 min).
+      <% if (pairing.demo) { %> <br /><strong>Modo demo:</strong> el bot principal aún no está conectado a esta web.<% } %>
+    </div>
+    <div class="code-box">
+      <div class="code" id="pair-code"><%= pairing.code %></div>
+      <div class="hint">+<%= pairing.phone %> · <%= pairing.type === 'premium' ? 'Premium' : 'Normal' %></div>
+      <button class="btn btn-ghost" type="button" style="margin-top:0.8rem" onclick="navigator.clipboard.writeText('<%= String(pairing.code).replace(/-/g,'') %>')">Copiar código</button>
+    </div>
+    <ol class="steps">
+      <li>Abre WhatsApp en el teléfono del número <strong>+<%= pairing.phone %></strong>.</li>
+      <li>Ve a <strong>Dispositivos vinculados</strong> → <strong>Vincular un dispositivo</strong>.</li>
+      <li>Elige <strong>Vincular con el número de teléfono</strong>.</li>
+      <li>Escribe el código: <strong style="color:var(--gold)"><%= pairing.code %></strong></li>
+      <li>Cuando conecte, vuelve al panel o marca como conectado.</li>
+    </ol>
+    <div class="alert alert-info" style="margin-top:1rem">
+      Funciona en <strong>cualquier país</strong> (Cuba, Latam, Europa, etc.). El código es el mismo sistema de WhatsApp.
+    </div>
+    <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-top:1.2rem">
+      <form method="post" action="/pair/<%= pairing.subId %>/connected">
+        <button class="btn btn-primary" type="submit">Ya lo vinculé</button>
+      </form>
+      <a class="btn btn-ghost" href="/dashboard">Ir al panel</a>
+      <a class="btn btn-ghost" href="/pair">Otro número</a>
+    </div>
+  <% } else { %>
+    <div class="alert alert-info">
+      <strong>Primero elige tu país</strong> (por defecto sale Cuba, 8 dígitos) y escribe tu número local (sin el +53, +52, etc.).
+      <br />Ejemplo Cuba: país <strong>🇨🇺 Cuba (+53)</strong> y número <strong>51234567</strong>.
+    </div>
+    <form class="form" method="post" action="/pair" id="pair-form">
+      <div>
+        <label for="country">País</label>
+        <select id="country" name="country" required>
+          <% (countries || []).forEach(c => { %>
+            <option value="<%= c.iso %>"
+              data-code="<%= c.code %>"
+              data-example="<%= c.example %>"
+              data-min="<%= c.min %>"
+              data-max="<%= c.max %>"
+              <%= c.iso === 'CU' ? 'selected' : '' %>>
+              <%= c.flag %> <%= c.name %> (+<%= c.code %>)
+            </option>
+          <% }) %>
+        </select>
+      </div>
+      <div>
+        <label for="national">Número local (sin código de país)</label>
+        <div style="display:flex;gap:0.5rem;align-items:center">
+          <span id="dial-prefix" style="color:var(--ice);font-weight:600;white-space:nowrap">+53</span>
+          <input id="national" name="national" type="tel" required
+            placeholder="51234567" inputmode="numeric"
+            autocomplete="tel-national" style="flex:1" />
+        </div>
+        <p class="meta" id="phone-hint" style="margin-top:0.4rem">
+          Cuba: 8 dígitos. Ejemplo: 51234567 → se enviará como <strong>+5351234567</strong>
+        </p>
+      </div>
+      <div>
+        <label for="type">Tipo de sub-bot</label>
+        <select id="type" name="type">
+          <option value="normal">Normal</option>
+          <option value="premium" <%= premium ? '' : 'disabled' %>>Premium 🔥 <%= premium ? '' : '(tu cuenta no es premium)' %></option>
+        </select>
+      </div>
+      <button class="btn btn-primary btn-block" type="submit" <%= used >= slots ? 'disabled' : '' %>>
+        Generar código de vinculación
+      </button>
+    </form>
+    <% if (used >= slots) { %>
+      <div class="alert alert-error" style="margin-top:1rem">Límite de slots alcanzado.</div>
+    <% } %>
+    <script>
+      (function () {
+        var sel = document.getElementById('country');
+        var nat = document.getElementById('national');
+        var prefix = document.getElementById('dial-prefix');
+        var hint = document.getElementById('phone-hint');
+        function sync() {
+          var opt = sel.options[sel.selectedIndex];
+          var code = opt.getAttribute('data-code') || '';
+          var ex = opt.getAttribute('data-example') || '';
+          var min = opt.getAttribute('data-min') || '8';
+          var max = opt.getAttribute('data-max') || '12';
+          prefix.textContent = '+' + code;
+          nat.placeholder = ex;
+          // Sin maxLength duro: antes bloqueaba números válidos si el país seguía en Cuba (8).
+          nat.removeAttribute('maxlength');
+          nat.removeAttribute('minlength');
+          hint.innerHTML = opt.textContent.trim() + ': suele tener <strong>' + min + (min !== max ? '–' + max : '') + '</strong> dígitos. Ejemplo: <strong>' + ex + '</strong> → +' + code + ex;
+        }
+        // Autodetección: si el usuario pega/escribe el número con código de país
+        // (ej. 595981234567 o +595 981...), se cambia el país solo.
+        function autodetect() {
+          var raw = nat.value.replace(/\D/g, '');
+          if (raw.length < 9) return;
+          var opts = Array.prototype.slice.call(sel.options).sort(function (a, b) {
+            return (b.getAttribute('data-code') || '').length - (a.getAttribute('data-code') || '').length;
+          });
+          for (var i = 0; i < opts.length; i++) {
+            var c = opts[i].getAttribute('data-code');
+            var mn = parseInt(opts[i].getAttribute('data-min'), 10);
+            var mx = parseInt(opts[i].getAttribute('data-max'), 10);
+            if (c && raw.indexOf(c) === 0) {
+              var rest = raw.slice(c.length);
+              if (rest.length >= mn && rest.length <= mx) {
+                sel.value = opts[i].value;
+                nat.value = rest;
+                sync();
+                return;
+              }
+            }
+          }
+        }
+        sel.addEventListener('change', sync);
+        nat.addEventListener('input', function () {
+          var opt = sel.options[sel.selectedIndex];
+          var mx = parseInt(opt.getAttribute('data-max'), 10);
+          if (nat.value.replace(/\D/g, '').length > mx) autodetect();
+        });
+        sync();
+      })();
+    </script>
+  <% } %>
+</div>
+
+<%- include('partials/foot') %>

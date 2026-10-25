@@ -1,0 +1,44 @@
+<%- include('partials/head') %>
+
+<section class="hero">
+  <div class="hero-badge">❄ ESDEATH · SUB-BOTS</div>
+  <h1>Tu WhatsApp.<br />Tu sub-bot.<br />Tu imperio de hielo.</h1>
+  <p>
+    Vincula un sub-bot de <strong style="color:var(--ice)">Esdeath</strong> desde la web.
+    Elige plan normal o premium, genera el código e introdúcelo en WhatsApp.
+  </p>
+  <div class="hero-actions">
+    <% if (user) { %>
+      <a class="btn btn-primary" href="/pair">❄ Vincular sub-bot</a>
+      <a class="btn btn-ghost" href="/dashboard">Ir al panel</a>
+    <% } else { %>
+      <a class="btn btn-primary" href="/register">Crear cuenta</a>
+      <a class="btn btn-gold" href="/login">Ya tengo cuenta</a>
+    <% } %>
+  </div>
+</section>
+
+<div class="features">
+  <div class="feature">
+    <div class="ico">❄</div>
+    <h3>Estilo inconfundible</h3>
+    <p>Diseño hielo y dorado. Porque tu presencia también habla por ti.</p>
+  </div>
+  <div class="feature">
+    <div class="ico">🔒</div>
+    <h3>Cuenta segura</h3>
+    <p>Registro con correo y contraseña. Disponible también en Cuba.</p>
+  </div>
+  <div class="feature">
+    <div class="ico">🔗</div>
+    <h3>Código de vinculación</h3>
+    <p>Pairing code de 8 caracteres. Sin QR, desde cualquier país.</p>
+  </div>
+  <div class="feature gold">
+    <div class="ico">👑</div>
+    <h3>Normal o Premium</h3>
+    <p>Economía ×2, gacha mejorado y cofre exclusivo en premium.</p>
+  </div>
+</div>
+
+<%- include('partials/foot') %>

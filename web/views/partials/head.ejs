@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#071525" />
+  <title><%= typeof title !== 'undefined' ? title : 'Esdeath' %></title>
+  <link rel="stylesheet" href="/css/esdeath.css?v=2" />
+</head>
+<body>
+<div class="wrap">
+  <nav class="nav">
+    <a class="brand" href="/">
+      <span class="brand-mark">❄</span>
+      <span>Esdeath</span>
+    </a>
+    <div class="nav-links">
+      <% if (typeof user !== 'undefined' && user) { %>
+        <a class="btn btn-ghost" href="/dashboard">Panel</a>
+        <a class="btn btn-primary" href="/pair">Vincular</a>
+        <a class="btn btn-ghost" href="/logout">Salir</a>
+      <% } else { %>
+        <a class="btn btn-ghost" href="/login">Entrar</a>
+        <a class="btn btn-primary" href="/register">Registrarse</a>
+      <% } %>
+    </div>
+  </nav>

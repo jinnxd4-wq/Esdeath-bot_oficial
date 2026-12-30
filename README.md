@@ -1,6 +1,6 @@
 # 🦇 Esdeath — Bot de WhatsApp
 
-Bot de WhatsApp desarrollado con [Baileys](https://github.com/WhiskeySockets/Baileys) y Node.js.  
+Bot de WhatsApp desarrollado con [Baileys Esdeath](https://github.com/jinnxd4-wq/baileys-esdeath) (librería propia) y Node.js.  
 Tema: **Esdeath** (Akame ga Kill) · estética de hielo.
 
 > ❄ **Panel web incluido** (mismo puerto del bot): panel clásico con login real y gestión de sub-bots en `/`, y rediseño de hielo en `/panel/`. Detalles en `WEB.md`.
@@ -13,7 +13,7 @@ Tema: **Esdeath** (Akame ga Kill) · estética de hielo.
 |------|------|
 | Nombre | Jinn |
 | WhatsApp | 5354185002 |
-| Versión | **2.6.204** |
+| Versión | **2.6.227 «Escudo»** |
 
 ---
 

@@ -1,178 +1,123 @@
 # 🦇 Esdeath — Bot de WhatsApp
 
-Bot de WhatsApp desarrollado con [Baileys Esdeath](https://github.com/jinnxd4-wq/baileys-esdeath) (librería propia) y Node.js.  
-Tema: **Esdeath** (Akame ga Kill) · estética de hielo.
+Bot de WhatsApp creado por **Jinn**, hecho con Node.js y su propia librería
+[Baileys Esdeath](https://github.com/jinnxd4-wq/baileys-esdeath).
+Tema: **Esdeath** (Akame ga Kill) · estética de hielo ❄️
 
-> ❄ **Panel web incluido** (mismo puerto del bot): panel clásico con login real y gestión de sub-bots en `/`, y rediseño de hielo en `/panel/`. Detalles en `WEB.md`.
-
----
-
-## 👨‍💻 Desarrollador
-
-| Dato | Info |
-|------|------|
-| Nombre | Jinn |
-| WhatsApp | 5354185002 |
-| Versión | **2.6.227 «Escudo»** |
+| | |
+|---|---|
+| 👨‍💻 Desarrollador | **Jinn** |
+| 📱 WhatsApp | 5354185002 |
+| 🏷️ Versión | **2.6.227 «Escudo»** (30-12-2026) |
+| 📚 Librería | `baileys-esdeath@2.6.227` |
+| 🌐 Web | https://esdeath.jinnxd4.workers.dev · comandos en `/comandos` |
+| ☁️ Hosting | Patrocinado por **ByteNode** |
 
 ---
 
-## 📋 Requisitos
+## ✨ Novedades recientes
 
-- **Node.js** 18 o superior (recomendado 20 / 22 LTS)
-- npm 8+
-- FFmpeg (viene embebido vía `ffmpeg-static`; en algunos hosts puede hacer falta el binario del sistema)
-- SQLite por defecto (no hace falta servidor de BD)
+- **2.6.227 «Escudo»** · Si WhatsApp limita una cuenta, el bot deja de escribir a chats nuevos mientras dure (grupos y chats conocidos siguen normal) y avisa al dueño. Cada cuenta sigue el canal de Esdeath **una sola vez**, no en cada reinicio.
+- **2.6.226 «Baileys Esdeath»** · Librería propia: menos reintentos y más espaciados, pausa de 1,5 s solo entre fotos de un álbum, sub-bots sin «en línea» cada 2 min y menos consultas raras a WhatsApp.
+- **2.6.225 «Más seguro»** · `!get`/`!fetch` con límites y sin acceso a redes internas, `!exec`/`!shell` solo para el dueño, ffmpeg con tiempo máximo, 30 comandos nuevos en el menú.
+- **2.6.224 «Álbumes HD»** · `!sticker` vuelve a hacer stickers de todas las fotos de un álbum.
+- **2.6.223 «Descargas firmes»** · Descargas por la API y el CDN, aviso claro si el video pasa de 1 hora.
+- **2.6.222 «Reacciones exactas»** · Reacciones con GIF de la acción exacta, `!mf` (MediaFire), AFK que avisa en cada mención.
+- **2.6.220–221** · Los sub-bots corren en 2 procesos aparte y usan mucha menos RAM.
+
+Todo el detalle está en [`changelogs/`](changelogs/).
+
+---
+
+## ❄️ Qué trae
+
+| Área | Qué incluye |
+|------|-------------|
+| **Stickers** | Imagen, video, GIF y álbumes → sticker, brat, emojimix, qc, stickers con audio |
+| **IA** | Personalidad Esdeath (`!ia` / `!esdeath`), crea y ejecuta comandos, edita imágenes (`!editar`) |
+| **Descargas** | YouTube (`!play`, `!mp4`), TikTok, Instagram, Facebook, Twitter/X, Spotify, MediaFire |
+| **Grupos** | Anti-link, bienvenida/despedida, warns, tagall, AFK, `!report` al staff |
+| **Economía y juegos** | Coins, banco, items, niveles, gacha, matrimonios, reacciones anime |
+| **Sub-bots** | `!code` para vincular tu número como sub-bot, premium, hasta 260 por servidor |
+| **Panel web** | Login, dashboard, gestión de sub-bots y catálogo de comandos |
+| **Estabilidad** | Flota en 3 procesos, guardianes de RAM y disco, sesiones muertas que se limpian solas |
+
+---
+
+## 🗂️ Comandos básicos
+
+| Comando | Qué hace |
+|---------|----------|
+| `!menu` | Lista de comandos por categoría |
+| `!version` | Versión del bot y de la librería |
+| `!ia <texto>` | Habla con Esdeath |
+| `!sticker` / `!s` | Sticker de imagen, video o álbum |
+| `!play <canción>` / `!mp4 <video>` | Descarga audio o video |
+| `!code` | Vincula tu número como sub-bot |
+| `!gacha` | Tiradas de gacha |
+| `!afk <motivo>` | Te marca ausente |
+
+La lista completa sale en `!menu` o en la web, en `/comandos`.
 
 ---
 
 ## 🚀 Instalación
 
+**Requisitos:** Node.js 18 o más (recomendado 22 o 24), npm, y salida a internet para bajar la librería desde GitHub. FFmpeg viene incluido.
+
 ```bash
-# 1. Descomprime el zip y entra en la carpeta
-cd esdeath-bot
-
-# 2. Instala dependencias
+git clone https://github.com/jinnxd4-wq/Esdeath-bot_oficial.git
+cd Esdeath-bot_oficial
 npm install
-
-# 3. Configura el entorno (opcional pero recomendado)
-cp .env.example .env
-# Edita .env con tus claves, owner, etc.
-
-# 4. Arranca
+cp .env.example .env   # pon aquí tus claves y tu número
 npm start
 ```
 
-Escanea el código QR (o usa el código de emparejamiento) con WhatsApp.
+Vincula con el código QR o con el código de emparejamiento que sale en consola.
 
-### Variables importantes (`.env`)
+> 🔑 **Este repo no trae claves.** Las APIs necesitan tus propias claves en el `.env` o en las variables del panel de tu hosting.
 
-| Variable | Descripción |
-|----------|-------------|
+### Variables útiles
+
+| Variable | Para qué |
+|----------|----------|
+| `OWNER_NUMBER` | Tu número (dueño del bot) |
 | `BOT_PREFIX` | Prefijo de comandos (por defecto `!`) |
-| `OWNER_NUMBER` | Número del owner principal |
-| `ESDEATH_API_KEY` | Clave de la API de Esdeath |
-| `ALYACORE_KEY` / `ALYACORE_YT_KEY` | Claves Alyacore |
-| `DB_TYPE` | `sqlite` (recomendado) |
+| `ESDEATH_API_KEY` | Clave de ES-DEATH.API (descargas, imágenes) |
+| `FREELLMAPI_API_KEY` | Clave de la IA |
+| `PERMAFROST_API_KEY` | Clave del CDN |
+| `MAX_SUBBOTS` | Máximo de sub-bots (por defecto 260) |
+| `FLEET_WORKERS` | Procesos para sub-bots (`2`; `0` = todo en uno) |
+| `TIMELOCK_MODE` | `full` = frena todos los envíos de una cuenta limitada |
+| `CHANNEL_FOLLOW` | `0` = no seguir el canal de Esdeath |
+| `ALBUM_ITEM_DELAY_MS` | Pausa entre fotos de un álbum (por defecto 1500) |
+| `TRUST_PROXY` | `1` si el panel web va detrás de un proxy o túnel |
 
-Si no pones claves en el `.env`, el bot usa los respaldos de `config.js` / `settings.js` (ver `docs/SEGURIDAD_CLAVES.md`).
+Lo que pongas en el panel o en el `.env` siempre gana sobre `config.js`.
 
 ---
 
-## 📂 Estructura de carpetas
-
-En la raíz solo quedan los archivos que el bot necesita para arrancar
-(desde la v2.6.222 los changelogs y documentos viven en sus carpetas, y
-el bot mueve solo los que queden sueltos de versiones viejas al iniciar).
+## 📂 Carpetas
 
 ```
-esdeath-bot/
-├── index.js            # Punto de entrada (lock de instancia, orden de la raíz, arranque)
-├── main.js             # Lógica principal, conexión Baileys y comandos
-├── fleet-worker.js     # Worker de sub-bots (modo 3 procesos, FLEET_WORKERS)
-├── subbots-engine.js   # Motor de sub-bots
-├── config.js           # Configuración interna (MAX_SUBBOTS, FLEET_WORKERS…)
-├── settings.js         # Settings del bot (APIs, IA, opciones)
-├── db.js · logger.js   # Persistencia y registro
-├── economy.js · gacha.js · games.js · profiles.js · extras.js
-├── pokemon.js · yugioh.js · stickerpacks.js
-├── ai_instructions.txt # Personalidad / instrucciones de la IA
-├── audios.json         # Audios automáticos por palabra clave
-├── anime-fallback.json # Reacciones anime de respaldo
-├── package.json · package-lock.json · nixpacks.toml
-├── README.md
-├── plugins/            # Comandos en plugins
-├── lib/                # Librerías internas (IA, flota, guards, Baileys…)
-├── web/                # Panel web (Express + EJS + estáticos)
-├── assets/             # Fuentes, fondos, menú, anime
-├── tools/              # Utilidades (verificar Baileys…)
-├── tests/              # Pruebas
-├── changelogs/         # Changelogs recientes (archive/ = historial viejo)
-└── docs/               # Documentación (web, yt-dlp, seguridad de claves)
+├── index.js · main.js       # Arranque y lógica principal
+├── fleet-worker.js          # Procesos de sub-bots
+├── subbots-engine.js        # Motor de sub-bots
+├── config.js · settings.js  # Configuración
+├── plugins/                 # Comandos
+├── lib/                     # IA, descargas, flota, escudo, guardianes…
+├── web/                     # Panel web
+├── assets/                  # Fuentes, fondos y videos del menú
+├── changelogs/              # Cambios de cada versión
+└── docs/                    # Web, seguridad de claves, yt-dlp
 ```
 
-Carpetas que crea el bot al funcionar (no se tocan ni se borran): `auth_info/`,
-`auth_info_subbots/`, `data/`, `tmp/`, `logs/`.
+El bot crea al funcionar `auth_info/`, `auth_info_subbots/`, `data/` y `logs/`. No las borres: ahí están las sesiones y los datos.
 
-Orden automático de la raíz: `lib/tidyRoot.js`. Solo mueve `CHANGELOG_*.md`,
-`CAMBIOS_LUCY.md` y los documentos de `docs/`; nunca toca `.js`, `.json`,
-`.txt`, sesiones ni `data/`. Si ya existe una copia distinta, guarda las dos
-(sufijo `.raiz`). Desactivar: variable `TIDY_ROOT=0`.
-
----
-
-## ❄️ Características principales
-
-| Área | Qué incluye |
-|------|-------------|
-| **Stickers** | Imagen/video/GIF → sticker, brat, emojimix, qc, audio stickers, álbumes |
-| **IA** | Personalidad Esdeath (`!ia` / `!esdeath`), FreeLLMAPI + Alyacore + Pollinations |
-| **Descargas** | YouTube, TikTok, Instagram, Facebook, MediaFire, etc. |
-| **Grupos** | Anti-link, welcome/goodbye con canvas local, warns, tagall |
-| **Economía** | Coins, banco, items, gacha, niveles |
-| **Sub-bots** | Sistema de sub-bots con premium y panel web |
-| **Panel web** | Login, dashboard, gestión de sub-bots, catálogo de comandos |
-| **Resiliencia** | Single-instance lock, crashGuard, diskGuard, health de modelos IA |
-
----
-
-## 🗂️ Comandos (resumen)
-
-| Comando | Descripción |
-|---------|-------------|
-| `!menu` / `!help` / `!ayuda` | Lista de comandos |
-| `!ping` | Latencia del bot |
-| `!ia` / `!esdeath` `<texto>` | Habla con Esdeath (IA con personalidad) |
-| `!sticker` / `!s` | Crea sticker (imagen, video, URL…) |
-| `!play` / `!yt` | Buscar / descargar audio o video |
-| `!tagall` | Menciona a todos (admins) |
-| `!antilink on/off` | Anti-enlaces del grupo |
-| `!welcome on/off` | Bienvenida del grupo |
-| `!warn` / `!advertir` | Sistema de advertencias |
-| `!banco` / economía | Coins, banco, items |
-| `!gacha` | Tiradas de gacha |
-
-La lista completa se genera en tiempo real desde el catálogo (`!menu` o `/comandos` en el panel).
-
----
-
-## 🖥️ Panel web
-
-Mismo proceso y puerto que el bot:
-
-- **Clásico:** `http://TU_IP:PUERTO/` — login real, sub-bots, stats
-- **Hielo:** `http://TU_IP:PUERTO/panel/` — UI rediseñada
-
-Más detalle en **`WEB.md`**.
-
----
-
-## 🔒 Seguridad de claves
-
-Las claves de respaldo viven en `config.js` / `settings.js` para que el bot funcione sin panel.  
-**El entorno (`.env` / variables del panel) siempre tiene prioridad.**
-
-Recomendación: rota las claves personales (Esdeath API y Permafrost) y ponlas solo en el panel o en `.env`. No compartas el zip con las claves en público. Ver **`docs/SEGURIDAD_CLAVES.md`**.
-
----
-
-## 🧪 Tests
-
-```bash
-npm run test:ai      # suite de IA
-npm run test:plus    # suite ampliada (economía, subbots, guards…)
-```
-
----
-
-## 📝 Changelog
-
-- Actual: **`changelogs/CHANGELOG_V2.6.222.md`**
-- Recientes (v2.6.202 en adelante): `changelogs/`
-- Histórico completo: `changelogs/archive/`
+Más del panel web en [`docs/WEB.md`](docs/WEB.md).
 
 ---
 
 ## 📄 Licencia
 
-MIT · Desarrollado por **Jinn**
+MIT · Creado por **Jinn** 🦇

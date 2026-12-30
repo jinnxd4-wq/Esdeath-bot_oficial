@@ -1,10 +1,18 @@
-// plugins/spotify.js
+// plugins/spotify.js — v2.6.179
 // !spotify / !music
 //
-// Estilo Esdeath + fallback Esdeath API
-// Único mensaje de info = cover + caption, luego solo el audio
+// Sin Alyacore (2026-12-21: key#1 «Key no registrada» 401 y key#2
+// error interno; el error crudo llegaba al chat). Vía única:
+//   1) ES-DEATH.API propia (Altare) /api/spotify: con link de track
+//      resuelve el título y baja la canción; con texto busca y baja
+//      (songByQuery, audio ya etiquetado con portada y letra).
+//   2) Respaldo solo para texto: la cadena de !play (misma API,
+//      /api/youtube/search + /api/youtube audio etiquetado).
+// Error siempre corto, nunca el error crudo de la API.
+// Envío igual que antes: tarjeta cover + caption y luego el audio.
+// La tarjeta de !play no se toca.
 const esdeath = require("../lib/esdeath");
-const { fetchAlyacoreDl, pickDlUrl } = require("../lib/alyacoreDl");
+const { buildSongAudioMessage, fetchLyrics, prepareTaggedSong } = require("../lib/songSend");
 const { getBuffer } = require("../lib/getBuffer");
 const {
   toSansBold,
@@ -14,109 +22,72 @@ const {
 } = require("../lib/downloadCard");
 
 const SPOTIFY_TRACK = /open\.spotify\.com\/track\//i;
+const MUSIC_DEADLINE_MS = Number(process.env.MUSIC_DEADLINE_MS) || 150_000;
+const ERROR_CORTO =
+  "No pude bajar esa canción ahora mismo. Prueba con otro nombre o en un rato.";
 
-async function fetchSpotify(query) {
-  // 1) Alyacore (URL de track)
-  if (SPOTIFY_TRACK.test(query)) {
-    try {
-      const { data } = await fetchAlyacoreDl("/dl/spotify", { url: query });
-      const audioUrl = pickDlUrl(data);
-      if (audioUrl) {
-        return {
-          songInfo: data,
-          audioUrl,
-          trackUrl: query,
-          source: "Alyacore",
-        };
-      }
-    } catch (e) {
-      console.warn(`[spotify] Alyacore:`, e.message);
-    }
-    try {
-      const { data } = await fetchAlyacoreDl("/dl/spotifyv2", { url: query });
-      const audioUrl = pickDlUrl(data);
-      if (audioUrl) {
-        return {
-          songInfo: data,
-          audioUrl,
-          trackUrl: query,
-          source: "Alyacore-v2",
-        };
-      }
-    } catch (e) {
-      console.warn(`[spotify] Alyacore v2:`, e.message);
-    }
-  }
+// Dependencias inyectables (pruebas)
+let deps = {
+  spotify: (q) => esdeath.spotifyDownload(q),
+  fetchSong: (q) => require("./play")._fetchSong(q),
+  getBuffer: (url, opts) => getBuffer(url, opts),
+};
+function _setDeps(partial) {
+  const prev = deps;
+  deps = { ...deps, ...(partial || {}) };
+  return () => { deps = prev; };
+}
 
-  // 2) OptiShield respaldo
-  if (SPOTIFY_TRACK.test(query)) {
-    try {
-      const { optiDownloadFirst } = require("../lib/optiDl");
-      const hit = await optiDownloadFirst([
-        { name: "spotify-o", params: { url: query } },
-        { name: "spotifydl", params: { url: query } },
-        { name: "spotifydl2", params: { url: query } },
-      ]);
+/**
+ * Canción por la API propia. → { songInfo, audioUrl, buffer, trackUrl, source }
+ * buffer solo viene del respaldo !play (ya bajado y validado).
+ */
+async function fetchMusic(query) {
+  const q = String(query || "").trim();
+  // 1) ES-DEATH.API /api/spotify (link o texto)
+  try {
+    const res = await deps.spotify(q);
+    const audioUrl = res?.url || res?.dl || res?.download_url || null;
+    if (audioUrl && /^https?:\/\//i.test(audioUrl)) {
       return {
-        songInfo: hit.meta.raw || { title: hit.meta.title, thumbnail: hit.meta.thumbnail },
-        audioUrl: hit.url,
-        trackUrl: query,
-        source: hit.source,
+        songInfo: res,
+        audioUrl,
+        buffer: null,
+        trackUrl: SPOTIFY_TRACK.test(q) ? q : res?.sourceUrl || res?.link || null,
+        source: "ES-DEATH.API",
       };
-    } catch (e) {
-      console.warn(`[spotify] OptiShield:`, e.message);
     }
+    console.warn("[music] ES-DEATH.API sin link de audio");
+  } catch (e) {
+    console.warn("[music] ES-DEATH.API falló:", e?.message);
   }
 
-  if (SPOTIFY_TRACK.test(query)) {
+  // 2) Respaldo texto: cadena de !play (misma API propia)
+  if (!SPOTIFY_TRACK.test(q)) {
     try {
-      const res = await esdeath.spotifyDownload(query);
-      const audioUrl = res.url || res.dl || res.download_url;
-      if (audioUrl) {
+      const { buffer, meta, info } = await deps.fetchSong(q);
+      if (buffer?.length) {
         return {
-          songInfo: res,
-          audioUrl,
-          trackUrl: query,
-          source: "Esdeath",
+          songInfo: meta,
+          audioUrl: null,
+          buffer,
+          trackUrl: info?.url || meta?.sourceUrl || null,
+          source: "ES-DEATH.API",
         };
       }
     } catch (e) {
-      console.warn(`[spotify] Esdeath:`, e.message);
+      console.warn("[music] respaldo !play falló:", e?.message);
     }
   }
 
-  let songInfo = null;
-  let audioUrl = null;
-  let trackUrl = query;
-
-  if (SPOTIFY_TRACK.test(query)) {
-    try {
-      const { data } = await fetchAlyacoreDl("/dl/spotify", { url: query });
-      songInfo = data;
-      audioUrl = pickDlUrl(data);
-    } catch (_) {}
-    if (!audioUrl) {
-      const { data } = await fetchAlyacoreDl("/dl/spotifyplay", { query });
-      songInfo = data;
-      audioUrl = pickDlUrl(data);
-    }
-  } else {
-    const { data, raw } = await fetchAlyacoreDl("/dl/spotifyplay", { query });
-    songInfo = data;
-    audioUrl = pickDlUrl(data);
-    if (!audioUrl) {
-      throw new Error(`No se encontró audio. ${String(raw).slice(0, 200)}`);
-    }
-    trackUrl = data.url || data.link || query;
-  }
-
-  if (!audioUrl) throw new Error("No se pudo obtener el enlace de audio.");
-  return { songInfo, audioUrl, trackUrl, source: "Alyacore" };
+  throw new Error(ERROR_CORTO);
 }
 
 module.exports = {
   name: ["spotify", "music"],
   ownerOnly: false,
+  _fetchMusic: fetchMusic,
+  _setDeps,
   async run({ args, usedPrefix, command, reply, react, sock, from, msg }) {
     const query = args.join(" ").trim();
     if (!query) {
@@ -131,11 +102,23 @@ module.exports = {
       });
     }
 
-    if (react) await react("🎵");
+    if (react) { try { await react("🎵"); } catch {} }
+    const step = (l) => console.log(`[music] ${l}`);
 
     try {
-      const { songInfo, audioUrl, trackUrl, source } = await fetchSpotify(query);
-      console.log(`[spotify] fuente: ${source}`);
+      let deadlineTimer;
+      const { songInfo, audioUrl, buffer, trackUrl, source } = await Promise.race([
+        fetchMusic(query),
+        new Promise((_, rej) => {
+          deadlineTimer = setTimeout(() => rej(new Error(ERROR_CORTO)), MUSIC_DEADLINE_MS);
+        }),
+      ]).finally(() => clearTimeout(deadlineTimer));
+      step(`fuente=${source} buffer=${buffer ? buffer.length : 0}`);
+      // Letra en paralelo a la descarga del audio
+      const lyricsP = fetchLyrics({
+        title: songInfo?.title || songInfo?.name,
+        artist: songInfo?.artist || songInfo?.author,
+      }).catch(() => null);
 
       const title = songInfo?.title || songInfo?.name || "Canción de Spotify";
       const artist = songInfo?.artist || songInfo?.author || "Desconocido";
@@ -164,7 +147,7 @@ module.exports = {
         trackUrl ? `┊ 🔗 ${trackUrl}` : null,
         DIVIDER,
         `┊ 🎧 *Descargando audio…*`,
-        `┊ ⚔️ API › *${source || "Esdeath"}*`,
+        `┊ ⚔️ API › *${source || "ES-DEATH.API"}*`,
         FRAME_BOTTOM,
       ]
         .filter(Boolean)
@@ -184,35 +167,38 @@ module.exports = {
       }
 
       // Buffer para que se reproduzca siempre
-      let audioPayload = { url: audioUrl };
-      try {
-        const buf = await getBuffer(audioUrl, { timeoutMs: 90_000 });
-        if (buf && buf.length > 1000) audioPayload = buf;
-      } catch (e) {
-        console.warn(`[spotify] buffer falló, usando URL:`, e?.message);
+      let audioPayload = buffer || { url: audioUrl };
+      if (!buffer) {
+        try {
+          const buf = await deps.getBuffer(audioUrl, { timeoutMs: 90_000 });
+          if (buf && buf.length > 1000) audioPayload = buf;
+        } catch (e) {
+          console.warn(`[music] buffer falló, usando URL:`, e?.message);
+        }
       }
 
+      const songMeta = { title, artist, duration, album, thumbnail: cover, lyrics_embedded: Boolean(songInfo?.lyrics_embedded || songInfo?.tags_embedded), sourceUrl: trackUrl };
+      const tagged = Buffer.isBuffer(audioPayload)
+        ? await prepareTaggedSong(audioPayload, songMeta, { lyricsP })
+        : null;
       await sock.sendMessage(
         from,
-        {
-          audio: audioPayload,
-          mimetype: "audio/mpeg",
-          fileName: `${artist} - ${title}.mp3`.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80),
-          ptt: false,
-        },
+        buildSongAudioMessage(tagged ? tagged.buffer : audioPayload, songMeta),
         { quoted: msg }
       );
+      step("audio enviado");
 
-      if (react) await react("✅");
+      if (react) { try { await react("✅"); } catch {} }
     } catch (error) {
-      console.error("Error en spotify:", error);
-      if (react) await react("❌");
+      // Solo a consola el detalle; al usuario, error corto siempre.
+      console.error("[music] error:", error?.message || error);
+      if (react) { try { await react("❌"); } catch {} }
       await reply({
         text:
           `${FRAME_TOP}\n` +
           `┊ ⚠️ ⌈ ${toSansBold("ERROR SPOTIFY")} ⌋\n` +
           `${DIVIDER}\n` +
-          `┊ ${String(error.message).slice(0, 250)}\n` +
+          `┊ ${ERROR_CORTO}\n` +
           FRAME_BOTTOM,
       });
     }

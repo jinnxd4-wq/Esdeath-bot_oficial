@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050a14">
+  <title>Dashboard · Esdeath</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231971c2'/><text x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' fill='white' text-anchor='middle'>E</text></svg>">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/pages.css">
+</head>
+<body>
+  <div class="snow-layer">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+
+  <div class="app-shell">
+    <div class="app-main page">
+      <!-- Banner del bot -->
+      <div class="bot-banner">
+        <div class="bot-avatar">E</div>
+        <div class="bot-info">
+          <div class="bot-name">
+            Esdeath
+            <span class="badge badge-ok" id="botStatusBadge"><span class="dot dot-ok"></span>En línea</span>
+            <span class="badge badge-premium">Premium</span>
+          </div>
+          <div class="bot-meta">
+            <span><span data-icon="clock"></span> 7d 14h 22m</span>
+            <span><span data-icon="cpu"></span> CPU 4.2%</span>
+            <span><span data-icon="database"></span> RAM 612 / 1024 MB</span>
+            <span>v17</span>
+          </div>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn btn-secondary btn-sm" id="quickRestart"><span data-icon="refresh"></span> Reiniciar</button>
+          <button class="btn btn-ghost btn-sm" data-theme-toggle aria-label="Cambiar tema"><span data-theme-icon></span></button>
+        </div>
+      </div>
+
+      <!-- Stat cards -->
+      <div class="stat-grid" style="margin-bottom: var(--sp-5)">
+        <div class="stat-card">
+          <div class="stat-label">Mensajes hoy</div>
+          <div class="stat-value">3,421</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> +18% vs ayer</div>
+          <div class="stat-icon" data-icon="send"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Comandos hoy</div>
+          <div class="stat-value">873</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> +7% vs ayer</div>
+          <div class="stat-icon" data-icon="commands"></div>
+        </div>
+        <div class="stat-card" id="statSubbots">
+          <div class="stat-label">Sub-bots activos</div>
+          <div class="stat-value">3 / 6</div>
+          <div class="stat-trend down"><span data-icon="arrow_down"></span> 1 esperando</div>
+          <div class="stat-icon" data-icon="plug"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Tasa de éxito</div>
+          <div class="stat-value">99.6%</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> 3 errores hoy</div>
+          <div class="stat-icon" data-icon="shield"></div>
+        </div>
+      </div>
+
+      <!-- Grid principal -->
+      <div class="dash-grid">
+        <!-- Actividad reciente -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Actividad reciente</div>
+              <div class="page-subtitle">Últimas 10 acciones del bot</div>
+            </div>
+            <button class="btn btn-ghost btn-sm"><span data-icon="refresh"></span> Actualizar</button>
+          </div>
+          <div class="activity-list" id="activityList"></div>
+        </div>
+
+        <!-- Columna derecha: atajos + recursos -->
+        <div class="flex flex-col gap-4">
+          <div class="card">
+            <div class="card-title" style="margin-bottom: var(--sp-3)">Atajos rápidos</div>
+            <div class="flex flex-col gap-2">
+              <a href="subbots.html" class="btn btn-secondary btn-block" style="justify-content: flex-start">
+                <span data-icon="plug"></span> Gestionar sub-bots
+              </a>
+              <a href="stats.html" class="btn btn-secondary btn-block" style="justify-content: flex-start">
+                <span data-icon="stats"></span> Ver estadísticas
+              </a>
+              <a href="comandos.html" class="btn btn-secondary btn-block" style="justify-content: flex-start">
+                <span data-icon="commands"></span> Lista de comandos
+              </a>
+              <a href="account.html" class="btn btn-secondary btn-block" style="justify-content: flex-start">
+                <span data-icon="shield"></span> Seguridad de la cuenta
+              </a>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" style="margin-bottom: var(--sp-3)">Recursos del servidor</div>
+            <div class="ram-bar-wrap">
+              <div class="label-row"><span>RAM</span><span>612 / 1024 MB</span></div>
+              <div class="ram-bar"><div class="ram-bar-fill warn" style="width: 60%"></div></div>
+            </div>
+            <div class="ram-bar-wrap">
+              <div class="label-row"><span>CPU</span><span>4.2%</span></div>
+              <div class="ram-bar"><div class="ram-bar-fill" style="width: 4%"></div></div>
+            </div>
+            <div class="ram-bar-wrap">
+              <div class="label-row"><span>Almacenamiento</span><span>78 / 200 MB</span></div>
+              <div class="ram-bar"><div class="ram-bar-fill" style="width: 39%"></div></div>
+            </div>
+            <div class="form-hint" style="margin-top: var(--sp-3)">
+              <span data-icon="info"></span> Límite de sub-bots: <strong>60</strong> según tu RAM (1 GB)
+            </div>
+          </div>
+
+          <div class="card-glass">
+            <div class="card-title" style="margin-bottom: var(--sp-2)">¿Sabías que…?</div>
+            <p class="text-sm muted">
+              Puedes activar <strong>2FA</strong> en tu cuenta para evitar que alguien más inicie sesión
+              aunque consiga tu contraseña. Ve a <a href="account.html" class="auth-link">Cuenta → Seguridad</a>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button class="fab-top" id="fabTop" data-icon="arrow_up" aria-label="Volver arriba"></button>
+
+  <script src="js/mock-data.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/dashboard.js"></script>
+</body>
+</html>

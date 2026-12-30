@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050a14">
+  <title>Sub-bots · Esdeath</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231971c2'/><text x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' fill='white' text-anchor='middle'>E</text></svg>">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/pages.css">
+</head>
+<body>
+  <div class="snow-layer">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+
+  <div class="app-shell">
+    <div class="app-main page">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Sub-bots</h1>
+          <p class="page-subtitle">Gestión en vivo de sockets vinculados · 6 totales · 3 en línea</p>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn btn-secondary btn-sm" id="refreshSubbots"><span data-icon="refresh"></span> Refrescar</button>
+          <button class="btn btn-primary btn-sm" id="pairNew"><span data-icon="plug"></span> Vincular nuevo</button>
+        </div>
+      </div>
+
+      <div class="demo-banner">
+        <span data-icon="info"></span>
+        <span>Vista de demostración con datos de ejemplo. Las acciones reales (detener, reiniciar, vincular) están en el <a href="/dashboard">panel clásico</a>.</span>
+      </div>
+
+      <!-- Stat row -->
+      <div class="stat-grid" style="margin-bottom: var(--sp-5)">
+        <div class="stat-card">
+          <div class="stat-label">En línea</div>
+          <div class="stat-value" style="color: var(--ok)">3</div>
+          <div class="stat-icon" data-icon="plug"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Esperando código</div>
+          <div class="stat-value" style="color: var(--warn)">1</div>
+          <div class="stat-icon" data-icon="clock"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Detenidos</div>
+          <div class="stat-value">1</div>
+          <div class="stat-icon" data-icon="pause"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">RAM total</div>
+          <div class="stat-value">218 <span style="font-size: 0.5em; color: var(--text-2)">MB</span></div>
+          <div class="stat-icon" data-icon="cpu"></div>
+        </div>
+      </div>
+
+      <!-- Pair card (oculta por defecto) -->
+      <div id="pairCard" style="display: none">
+        <div class="pair-card">
+          <div>
+            <h3>Vincular nuevo sub-bot</h3>
+            <p class="text-sm muted" style="margin-top: 4px">
+              Ingresa el número de WhatsApp (con código de país, sin +). Se generará un código
+              de emparejamiento válido por 90 segundos. Comparte el código con el dueño del número
+              para que lo introduzca en su app de WhatsApp.
+            </p>
+          </div>
+          <div class="flex gap-2 pair-actions" style="align-items: flex-end">
+            <div class="form-group" style="flex: 1; margin: 0">
+              <label class="form-label" for="pair-number">Número de WhatsApp</label>
+              <input class="form-control" id="pair-number" type="tel" placeholder="5213312345678">
+            </div>
+            <button class="btn btn-primary" id="generateCode"><span data-icon="plug"></span> Generar código</button>
+            <button class="btn btn-ghost" id="closePair">Cancelar</button>
+          </div>
+          <div id="pairResult" style="display: none">
+            <div class="divider-text">Código generado</div>
+            <div class="pair-code" id="pairCodeValue">— — — — — —</div>
+            <div class="flex gap-2" style="justify-content: center; margin-top: var(--sp-3)">
+              <span class="countdown-pill"><span data-icon="clock"></span> <span id="pairCountdown">90s</span></span>
+              <button class="btn btn-secondary btn-sm" id="copyCode"><span data-icon="copy"></span> Copiar</button>
+            </div>
+            <p class="form-hint" style="text-align: center">
+              En WhatsApp: Ajustes → Dispositivos vinculados → Vincular con número de teléfono
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filtros -->
+      <div class="cmd-cats" id="subbotFilters">
+        <button class="chip active" data-filter="all">Todos (6)</button>
+        <button class="chip" data-filter="online">En línea (3)</button>
+        <button class="chip" data-filter="waiting">Esperando (1)</button>
+        <button class="chip" data-filter="offline">Detenidos (1)</button>
+        <button class="chip" data-filter="expired">Caducados (1)</button>
+      </div>
+
+      <!-- Lista de sub-bots -->
+      <div class="subbot-grid" id="subbotGrid"></div>
+    </div>
+  </div>
+
+  <button class="fab-top" id="fabTop" data-icon="arrow_up" aria-label="Volver arriba"></button>
+
+  <script src="js/mock-data.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/subbots.js"></script>
+</body>
+</html>

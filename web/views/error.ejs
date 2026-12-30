@@ -1,9 +1,14 @@
 <%- include('partials/head') %>
 
-<div class="card auth-card" style="text-align:center">
-  <h1><%= code || 500 %></h1>
-  <p class="subtitle"><%= message || 'Error' %></p>
-  <a class="btn btn-primary" href="/">Volver al inicio</a>
+<div class="card narrow center" style="margin-top:2rem">
+  <svg class="auth-ornament" aria-hidden="true"><use href="#i-snow"/></svg>
+  <div class="err-code grad"><%= typeof code !== 'undefined' ? code : 500 %></div>
+  <p class="subtitle"><%= typeof message !== 'undefined' ? message : 'Error' %></p>
+  <% if (typeof errId !== 'undefined' && errId) { %><p class="muted" style="margin-bottom:1rem">Código de error: <code><%= errId %></code></p><% } %>
+  <div class="row" style="justify-content:center">
+    <a class="btn btn-primary" href="/">Volver al inicio</a>
+    <a class="btn btn-ghost" href="/comandos">Ver comandos</a>
+  </div>
 </div>
 
 <%- include('partials/foot') %>

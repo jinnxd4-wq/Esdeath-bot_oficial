@@ -1,0 +1,241 @@
+/* ============================================================
+   Esdeath Web Panel — Sistema de diseño
+   Estética: Emperatriz de Hielo / hielo cristalino
+   ============================================================ */
+
+/* ── Tokens ──────────────────────────────────────────────── */
+:root {
+  /* Paleta hielo (modo oscuro por defecto) */
+  --bg-0: #050a14;            /* fondo más profundo */
+  --bg-1: #0a1424;            /* fondo base */
+  --bg-2: #0f1d33;            /* superficies */
+  --bg-3: #15263f;            /* superficies elevadas */
+  --bg-glass: rgba(20, 40, 70, 0.55);
+  --bg-glass-strong: rgba(20, 40, 70, 0.78);
+
+  --border: rgba(149, 187, 233, 0.18);
+  --border-strong: rgba(149, 187, 233, 0.32);
+
+  --text-0: #f0f9ff;          /* texto principal */
+  --text-1: #c7d8ec;          /* texto secundario */
+  --text-2: #7c95b3;          /* texto terciario / muted */
+  --text-3: #4a6080;          /* hints */
+
+  --ice-1: #74c0fc;           /* hielo primario */
+  --ice-2: #4dabf7;           /* hielo medio */
+  --ice-3: #a5d8ff;           /* hielo claro */
+  --ice-deep: #1971c2;        /* hielo profundo */
+  --frost: #e0f2fe;           /* escarcha */
+
+  --accent: #74c0fc;
+  --accent-hover: #4dabf7;
+  --accent-soft: rgba(116, 192, 252, 0.14);
+
+  --danger: #ff6b6b;
+  --danger-soft: rgba(255, 107, 107, 0.14);
+  --warn: #ffd43b;
+  --warn-soft: rgba(255, 212, 59, 0.14);
+  --ok: #51cf66;
+  --ok-soft: rgba(81, 207, 102, 0.14);
+  --info: #74c0fc;
+
+  /* Gradientes hielo */
+  --grad-ice: linear-gradient(135deg, #a5d8ff 0%, #4dabf7 50%, #1971c2 100%);
+  --grad-frost: linear-gradient(180deg, rgba(165, 216, 255, 0.06) 0%, rgba(165, 216, 255, 0) 100%);
+  --grad-deep: radial-gradient(ellipse at top, #15263f 0%, #050a14 60%);
+
+  /* Tipografía */
+  --font-ui: 'Poppins', system-ui, -apple-system, sans-serif;
+  --font-display: 'Poppins', system-ui, sans-serif;
+  --font-serif: 'Lora', Georgia, serif;
+
+  --fs-xs: 0.75rem;     /* 12 */
+  --fs-sm: 0.875rem;    /* 14 */
+  --fs-base: 0.9375rem; /* 15 */
+  --fs-md: 1rem;        /* 16 */
+  --fs-lg: 1.125rem;    /* 18 */
+  --fs-xl: 1.375rem;    /* 22 */
+  --fs-2xl: 1.75rem;    /* 28 */
+  --fs-3xl: 2.25rem;    /* 36 */
+  --fs-hero: clamp(2.5rem, 6vw, 4.5rem);
+
+  --lh-tight: 1.15;
+  --lh-base: 1.55;
+
+  /* Espaciado */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.5rem;
+  --sp-6: 2rem;
+  --sp-7: 3rem;
+  --sp-8: 4rem;
+
+  /* Radios */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --r-xl: 24px;
+  --r-pill: 999px;
+
+  /* Sombras */
+  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --sh-2: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --sh-3: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --sh-glow: 0 0 24px rgba(116, 192, 252, 0.35);
+
+  /* Transiciones */
+  --t-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
+  --t-base: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+  --t-slow: 360ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Layout */
+  --nav-h: 64px;
+  --max-w: 1200px;
+  --sidebar-w: 240px;
+}
+
+/* Modo claro (tema escarcha) */
+[data-theme="light"] {
+  --bg-0: #eef5fb;
+  --bg-1: #f0f9ff;
+  --bg-2: #ffffff;
+  --bg-3: #f5fafe;
+  --bg-glass: rgba(255, 255, 255, 0.72);
+  --bg-glass-strong: rgba(255, 255, 255, 0.92);
+
+  --border: rgba(25, 118, 210, 0.16);
+  --border-strong: rgba(25, 118, 210, 0.28);
+
+  --text-0: #0a1929;
+  --text-1: #2a3f5c;
+  --text-2: #5a7090;
+  --text-3: #8aa0bc;
+
+  --danger: #d32f2f;
+  --danger-soft: rgba(211, 47, 47, 0.10);
+  --warn: #c77700;
+  --warn-soft: rgba(199, 119, 0, 0.12);
+  --ok: #2e7d32;
+  --ok-soft: rgba(46, 125, 50, 0.10);
+
+  --grad-deep: radial-gradient(ellipse at top, #d9eaf7 0%, #f0f9ff 60%);
+  --sh-glow: 0 0 24px rgba(116, 192, 252, 0.25);
+}
+
+/* ── Reset ───────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--text-0);
+  background: var(--bg-1);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+img, video, svg { display: block; max-width: 100%; }
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: none; }
+ul, ol { list-style: none; }
+
+/* Selección */
+::selection { background: var(--ice-1); color: var(--bg-0); }
+
+/* Scrollbar */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-pill); }
+*::-webkit-scrollbar-thumb:hover { background: var(--ice-deep); }
+
+/* ── Tipografía utilitaria ───────────────────────────────── */
+.h-hero { font-family: var(--font-display); font-size: var(--fs-hero); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.02em; }
+.h-1 { font-family: var(--font-display); font-size: var(--fs-2xl); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.01em; }
+.h-2 { font-family: var(--font-display); font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tight); }
+.h-3 { font-size: var(--fs-lg); font-weight: 600; }
+.h-4 { font-size: var(--fs-md); font-weight: 600; }
+.serif { font-family: var(--font-serif); }
+.muted { color: var(--text-2); }
+.dim { color: var(--text-3); }
+.text-xs { font-size: var(--fs-xs); }
+.text-sm { font-size: var(--fs-sm); }
+.text-mono { font-family: 'SFMono-Regular', 'Menlo', 'Consolas', monospace; font-size: 0.85em; }
+
+/* ── Fuentes ─────────────────────────────────────────────── */
+@font-face {
+  font-family: 'Poppins';
+  src: url('../assets/fonts/Poppins-Light.ttf') format('truetype');
+  font-weight: 300; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Poppins';
+  src: url('../assets/fonts/Poppins-Medium.ttf') format('truetype');
+  font-weight: 500; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Poppins';
+  src: url('../assets/fonts/Poppins-Bold.ttf') format('truetype');
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Lora';
+  src: url('../assets/fonts/Lora-Variable.ttf') format('truetype');
+  font-weight: 400 700; font-style: normal; font-display: swap;
+}
+
+/* ── Animaciones de escarcha (CSS puro, sin JS) ──────────── */
+@keyframes snow-fall {
+  0%   { transform: translateY(-10vh) translateX(0); opacity: 0; }
+  10%  { opacity: 0.8; }
+  90%  { opacity: 0.6; }
+  100% { transform: translateY(110vh) translateX(40px); opacity: 0; }
+}
+@keyframes frost-pulse {
+  0%, 100% { opacity: 0.6; transform: scale(1); }
+  50%      { opacity: 1;   transform: scale(1.04); }
+}
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse-dot {
+  0%, 100% { box-shadow: 0 0 0 0 currentColor; }
+  50%      { box-shadow: 0 0 0 6px transparent; }
+}
+
+.snow-layer {
+  position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  overflow: hidden;
+}
+.snow-layer span {
+  position: absolute; top: -10vh;
+  width: 4px; height: 4px;
+  background: var(--frost); border-radius: 50%;
+  opacity: 0;
+  animation: snow-fall linear infinite;
+}
+/* 12 copos con posiciones y velocidades distintas */
+.snow-layer span:nth-child(1)  { left: 5%;  width: 3px; height: 3px; animation-duration: 11s; animation-delay: 0s; }
+.snow-layer span:nth-child(2)  { left: 15%; width: 5px; height: 5px; animation-duration: 14s; animation-delay: -2s; }
+.snow-layer span:nth-child(3)  { left: 28%; width: 2px; height: 2px; animation-duration: 9s;  animation-delay: -5s; }
+.snow-layer span:nth-child(4)  { left: 40%; width: 4px; height: 4px; animation-duration: 13s; animation-delay: -1s; }
+.snow-layer span:nth-child(5)  { left: 52%; width: 3px; height: 3px; animation-duration: 10s; animation-delay: -3s; }
+.snow-layer span:nth-child(6)  { left: 65%; width: 6px; height: 6px; animation-duration: 16s; animation-delay: -7s; }
+.snow-layer span:nth-child(7)  { left: 75%; width: 2px; height: 2px; animation-duration: 12s; animation-delay: -4s; }
+.snow-layer span:nth-child(8)  { left: 85%; width: 4px; height: 4px; animation-duration: 15s; animation-delay: -6s; }
+.snow-layer span:nth-child(9)  { left: 92%; width: 3px; height: 3px; animation-duration: 11s; animation-delay: -8s; }
+.snow-layer span:nth-child(10) { left: 22%; width: 5px; height: 5px; animation-duration: 17s; animation-delay: -9s; }
+.snow-layer span:nth-child(11) { left: 58%; width: 3px; height: 3px; animation-duration: 10s; animation-delay: -10s; }
+.snow-layer span:nth-child(12) { left: 80%; width: 4px; height: 4px; animation-duration: 13s; animation-delay: -11s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .snow-layer { display: none; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -1,49 +1,47 @@
+/**
+ * Configuración de passport para el panel.
+ *
+ * - Estrategia local (correo + contraseña con bcryptjs). Para evitar el oráculo
+ *   de tiempo ("¿existe este correo?"), cuando el usuario no existe se compara
+ *   igualmente contra un hash señuelo antes de rechazar.
+ * - Google OAuth opcional: solo se activa si hay GOOGLE_CLIENT_ID y
+ *   GOOGLE_CLIENT_SECRET y BASE_URL definidos.
+ */
 const passport = require("passport");
-const LocalStrategy = require("passport-local").Strategy;
-const GoogleStrategy = require("passport-google-oauth20").Strategy;
+const { Strategy: LocalStrategy } = require("passport-local");
+const { Strategy: GoogleStrategy } = require("passport-google-oauth20");
 const bcrypt = require("bcryptjs");
-const { v4: uuidv4 } = require("uuid");
-const {
-  getUserById,
-  getUserByEmail,
-  getUserByGoogleId,
-  createUser,
-  updateUser,
-  touchLogin,
-} = require("../db");
+const crypto = require("crypto");
+const db = require("../db");
+const sec = require("../lib/security");
+
+// Hash señuelo (bcrypt de una cadena fijada): sirve para gastar el mismo
+// tiempo cuando el correo NO existe y no revelar si existe o no.
+const DECOY_HASH = bcrypt.hashSync("esdeath-decoy-9f2c7a41", 10);
+
+function googleEnabled() {
+  return Boolean(sec.cleanSecret(process.env.GOOGLE_CLIENT_ID) && sec.cleanSecret(process.env.GOOGLE_CLIENT_SECRET));
+}
+
+function baseUrl() {
+  const b = String(process.env.BASE_URL || "").trim().replace(/\/+$/, "");
+  return b || null;
+}
 
 function configurePassport() {
-  passport.serializeUser((user, done) => done(null, user.id));
-  passport.deserializeUser((id, done) => {
-    try {
-      const user = getUserById(id);
-      done(null, user || false);
-    } catch (e) {
-      done(e);
-    }
-  });
-
   passport.use(
     new LocalStrategy(
       { usernameField: "email", passwordField: "password" },
-      (email, password, done) => {
+      async (email, password, done) => {
         try {
-          const user = getUserByEmail(email);
-          if (!user) {
-            return done(null, false, {
-              message: "No existe una cuenta con ese correo. Regístrate primero.",
-            });
+          const user = db.getUserByEmail(email);
+          if (!user || !user.password_hash) {
+            await bcrypt.compare(String(password || "").slice(0, 200), DECOY_HASH); // tiempo constante
+            return done(null, false);
           }
-          if (!user.password_hash) {
-            return done(null, false, {
-              message: "Esta cuenta se registró con Google. Usa «Continuar con Google».",
-            });
-          }
-          if (!bcrypt.compareSync(password, user.password_hash)) {
-            return done(null, false, { message: "Contraseña incorrecta." });
-          }
-          touchLogin(user.id);
-          return done(null, user);
+          const ok = await bcrypt.compare(String(password || "").slice(0, 200), user.password_hash);
+          if (!ok) return done(null, false);
+          return done(null, { id: user.id });
         } catch (e) {
           return done(e);
         }
@@ -51,54 +49,64 @@ function configurePassport() {
     )
   );
 
-  const clientID = process.env.GOOGLE_CLIENT_ID || "";
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET || "";
-  const baseUrl = (process.env.BASE_URL || "http://localhost:3000").replace(/\/$/, "");
-
-  if (clientID && clientSecret) {
-    passport.use(
-      new GoogleStrategy(
-        {
-          clientID,
-          clientSecret,
-          callbackURL: `${baseUrl}/auth/google/callback`,
-        },
-        (_accessToken, _refreshToken, profile, done) => {
-          try {
-            let user = getUserByGoogleId(profile.id);
-            if (user) {
-              touchLogin(user.id);
-              return done(null, user);
-            }
-            const email = profile.emails?.[0]?.value || null;
-            if (email) {
-              const byEmail = getUserByEmail(email);
-              if (byEmail) {
-                updateUser(byEmail.id, {
-                  google_id: profile.id,
-                  avatar: profile.photos?.[0]?.value || byEmail.avatar || null,
-                  name: byEmail.name || profile.displayName || null,
-                });
-                touchLogin(byEmail.id);
-                return done(null, getUserById(byEmail.id));
+  if (googleEnabled() && baseUrl()) {
+    try {
+      passport.use(
+        new GoogleStrategy(
+          {
+            clientID: process.env.GOOGLE_CLIENT_ID,
+            clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+            callbackURL: baseUrl() + "/auth/google/callback",
+          },
+          (accessToken, refreshToken, profile, done) => {
+            try {
+              const googleId = profile && profile.id ? String(profile.id) : null;
+              if (!googleId) return done(null, false);
+              let user = db.getUserByGoogleId(googleId);
+              if (!user) {
+                const email = profile.emails && profile.emails[0] ? sec.validateEmail(profile.emails[0].value) : null;
+                if (email) user = db.getUserByEmail(email);
               }
+              if (user) {
+                if (!user.google_id) db.updateUser(user.id, { google_id: googleId });
+                return done(null, { id: user.id });
+              }
+              // Crear cuenta nueva a partir del perfil de Google
+              const id = "u_" + crypto.randomBytes(12).toString("hex");
+              const email = profile.emails && profile.emails[0] ? sec.validateEmail(profile.emails[0].value) : null;
+              const name = sec.cleanName(profile.displayName || (email || "").split("@")[0] || "Usuario");
+              const created = db.createUser({
+                id,
+                email,
+                passwordHash: null,
+                name,
+                googleId,
+                avatar: profile.photos && profile.photos[0] ? String(profile.photos[0].value).slice(0, 300) : null,
+              });
+              return done(null, { id: created.id });
+            } catch (e) {
+              return done(e);
             }
-            user = createUser({
-              id: uuidv4(),
-              email,
-              passwordHash: null,
-              name: profile.displayName || email || "Usuario",
-              googleId: profile.id,
-              avatar: profile.photos?.[0]?.value || null,
-            });
-            return done(null, user);
-          } catch (e) {
-            return done(e);
           }
-        }
-      )
-    );
+        )
+      );
+    } catch (e) {
+      console.warn("⚠️  [web/passport] Google OAuth no disponible:", e.message);
+    }
   }
+
+  passport.serializeUser((user, done) => done(null, user.id));
+  passport.deserializeUser((id, done) => {
+    try {
+      const user = db.getUserById(id);
+      if (!user) return done(null, false);
+      done(null, user);
+    } catch (e) {
+      done(e);
+    }
+  });
+
+  return { googleEnabled: googleEnabled() && Boolean(baseUrl()) };
 }
 
 module.exports = { configurePassport };

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050a14">
+  <title>Cuenta · Esdeath</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231971c2'/><text x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' fill='white' text-anchor='middle'>E</text></svg>">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/pages.css">
+</head>
+<body>
+  <div class="snow-layer">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+
+  <div class="app-shell">
+    <div class="app-main page">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Cuenta</h1>
+          <p class="page-subtitle">Perfil, seguridad y sesiones activas</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-theme-toggle aria-label="Cambiar tema"><span data-theme-icon></span></button>
+      </div>
+
+      <div class="demo-banner">
+        <span data-icon="info"></span>
+        <span>Vista de demostración. La cuenta real, el 2FA y las sesiones se gestionan en el <a href="/account">panel clásico</a>.</span>
+      </div>
+
+      <!-- Perfil -->
+      <div class="profile-card">
+        <div class="avatar">J</div>
+        <div style="flex: 1">
+          <div class="p-name">
+            Jinn
+            <span class="badge badge-premium">🔥 Premium permanente</span>
+            <span class="badge badge-ok"><span class="dot dot-ok"></span>Owner</span>
+          </div>
+          <div class="p-email">jinn@esdeath.bot</div>
+          <div class="p-meta">
+            <div>Registro<strong>12 ago 2025</strong></div>
+            <div>Último login<strong>22 nov 2026 · 09:42</strong></div>
+            <div>2FA<strong style="color: var(--ok)">Activado</strong></div>
+          </div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="editProfile"><span data-icon="user"></span> Editar</button>
+      </div>
+
+      <div class="account-grid">
+        <!-- Columna izquierda: seguridad -->
+        <div class="flex flex-col gap-4">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Seguridad</div>
+              <span class="badge badge-ok"><span class="dot dot-ok"></span>Protegido</span>
+            </div>
+
+            <!-- 2FA -->
+            <div class="flex items-center justify-between" style="padding: var(--sp-3) 0; border-bottom: 1px solid var(--border)">
+              <div class="flex gap-3 items-center" style="flex: 1">
+                <div class="feat-ico" data-icon="shield" style="width: 36px; height: 36px"></div>
+                <div style="flex: 1">
+                  <div style="font-weight: 500">Autenticación en 2 pasos (2FA)</div>
+                  <div class="text-sm muted">Pide un código de 6 dígitos al iniciar sesión</div>
+                </div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="toggle2fa" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- Notificaciones login -->
+            <div class="flex items-center justify-between" style="padding: var(--sp-3) 0; border-bottom: 1px solid var(--border)">
+              <div class="flex gap-3 items-center" style="flex: 1">
+                <div class="feat-ico" data-icon="bell" style="width: 36px; height: 36px"></div>
+                <div style="flex: 1">
+                  <div style="font-weight: 500">Avisos de inicio de sesión</div>
+                  <div class="text-sm muted">Te avisamos por correo si entra alguien nuevo</div>
+                </div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="toggleLoginAlert" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- Rate limit visible -->
+            <div class="flex items-center justify-between" style="padding: var(--sp-3) 0">
+              <div class="flex gap-3 items-center" style="flex: 1">
+                <div class="feat-ico" data-icon="lock" style="width: 36px; height: 36px"></div>
+                <div style="flex: 1">
+                  <div style="font-weight: 500">Bloqueo tras intentos fallidos</div>
+                  <div class="text-sm muted">Bloquea 15 min tras 5 intentos fallidos desde la misma IP</div>
+                </div>
+              </div>
+              <span class="badge badge-ok">Activo</span>
+            </div>
+          </div>
+
+          <!-- Cambiar contraseña -->
+          <div class="card">
+            <div class="card-title" style="margin-bottom: var(--sp-4)">Cambiar contraseña</div>
+            <form id="changePwForm">
+              <div class="form-group">
+                <label class="form-label" for="cur-pw">Contraseña actual</label>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="lock"></span>
+                  <input class="form-control" id="cur-pw" type="password" placeholder="••••••••" required>
+                  <button type="button" class="input-action" data-toggle-pw="cur-pw" data-icon="eye"></button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="new-pw">Nueva contraseña</label>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="lock"></span>
+                  <input class="form-control" id="new-pw" type="password" placeholder="Mínimo 8 caracteres" required>
+                  <button type="button" class="input-action" data-toggle-pw="new-pw" data-icon="eye"></button>
+                </div>
+                <div class="pw-meter" data-pw-meter>
+                  <div class="pw-bar"></div>
+                  <div class="pw-bar"></div>
+                  <div class="pw-bar"></div>
+                  <div class="pw-bar"></div>
+                </div>
+                <p class="form-hint" data-pw-hint>Usa 8+ caracteres con mayúsculas, números y símbolos</p>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="conf-pw">Confirmar contraseña</label>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="lock"></span>
+                  <input class="form-control" id="conf-pw" type="password" placeholder="Repite la nueva contraseña" required>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button type="submit" class="btn btn-primary"><span data-icon="check"></span> Guardar</button>
+                <button type="reset" class="btn btn-ghost">Cancelar</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Columna derecha: sesiones + actividad -->
+        <div class="flex flex-col gap-4">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Sesiones activas</div>
+              <button class="btn btn-ghost btn-sm" id="closeOthers"><span data-icon="x"></span> Cerrar las demás</button>
+            </div>
+            <div id="sessionsList"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" style="margin-bottom: var(--sp-3)">Actividad de seguridad</div>
+            <div class="activity-list">
+              <div class="activity-item">
+                <div class="activity-icon login">${ICONS.user}</div>
+                <div class="activity-body">
+                  <div class="activity-text">Inicio de sesión correcto</div>
+                  <div class="activity-meta">Hoy 09:42 · Chrome · Linux · 181.174.62.10 (CDMX, MX)</div>
+                </div>
+              </div>
+              <div class="activity-item">
+                <div class="activity-icon warn">${ICONS.warn}</div>
+                <div class="activity-body">
+                  <div class="activity-text">3 intentos fallidos desde IP desconocida</div>
+                  <div class="activity-meta">Hoy 09:14 · 200.48.225.18 (Lima, PE) · bloqueada 15 min</div>
+                </div>
+              </div>
+              <div class="activity-item">
+                <div class="activity-icon login">${ICONS.user}</div>
+                <div class="activity-body">
+                  <div class="activity-text">2FA activado</div>
+                  <div class="activity-meta">15 nov 2026 · 18:32</div>
+                </div>
+              </div>
+              <div class="activity-item">
+                <div class="activity-icon subbot">${ICONS.shield}</div>
+                <div class="activity-body">
+                  <div class="activity-text">Contraseña cambiada</div>
+                  <div class="activity-meta">10 nov 2026 · 11:08</div>
+                </div>
+              </div>
+              <div class="activity-item">
+                <div class="activity-icon warn">${ICONS.warn}</div>
+                <div class="activity-body">
+                  <div class="activity-text">Cierre de sesiones: 2 sesiones cerradas</div>
+                  <div class="activity-meta">5 nov 2026 · 22:01</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" style="margin-bottom: var(--sp-3); color: var(--danger)">Zona de peligro</div>
+            <div class="flex flex-col gap-2">
+              <button class="btn btn-secondary btn-block" id="exportData" style="justify-content: flex-start">
+                <span data-icon="download"></span> Exportar mis datos (JSON)
+              </button>
+              <button class="btn btn-danger btn-block" id="deleteAccount" style="justify-content: flex-start">
+                <span data-icon="trash"></span> Eliminar mi cuenta
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button class="fab-top" id="fabTop" data-icon="arrow_up" aria-label="Volver arriba"></button>
+
+  <script src="js/mock-data.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/account.js"></script>
+</body>
+</html>

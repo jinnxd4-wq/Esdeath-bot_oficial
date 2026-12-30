@@ -1,6 +1,58 @@
+  </main>
   <footer class="footer">
-    Esdeath Bot · Sub-bots · Hielo y acero
+    <div class="footer-grid">
+      <div>
+        <a class="brand" href="/" aria-label="Esdeath, inicio">
+          <svg class="brand-mark" aria-hidden="true"><use href="#i-snow" style="color:#a5ecff"/></svg>
+          <span class="brand-name">Esdeath</span>
+        </a>
+        <p>El bot de WhatsApp de la emperatriz del hielo: IA que ejecuta comandos, sub-bots, gacha, economía y mucho más. Creado por <strong>Jinn</strong>.</p>
+      </div>
+      <div>
+        <h4>Explorar</h4>
+        <ul>
+          <li><a href="/">Inicio</a></li>
+          <li><a href="/comandos">Comandos</a></li>
+          <% if (typeof user !== 'undefined' && user) { %>
+            <li><a href="/dashboard">Panel</a></li>
+            <li><a href="/pair">Vincular sub-bot</a></li>
+          <% } else { %>
+            <li><a href="/register">Crear cuenta</a></li>
+            <li><a href="/login">Entrar</a></li>
+          <% } %>
+        </ul>
+      </div>
+      <div>
+        <h4>Comunidad</h4>
+        <ul>
+          <li><a href="https://whatsapp.com/channel/0029VbELOpwCsU9Q9J898A0C" target="_blank" rel="noopener">Canal de WhatsApp</a></li>
+          <li><a href="https://bytenode.cloud/ref/ESDEATH" target="_blank" rel="noopener">ByteNode Hosting</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <a class="sponsor" href="https://bytenode.cloud/ref/ESDEATH" target="_blank" rel="noopener sponsored">
+      <span class="bolt" aria-hidden="true">⚡</span>
+      <span class="txt">Powered by <b>ByteNode Hosting</b><small>Servidores 24/7 que mantienen a Esdeath despierta · código <b>ESDEATH</b></small></span>
+      <span class="go">Ver hosting →</span>
+    </a>
+
+    <div class="copyright">
+      <span>© 2026 Esdeath Bot · Hielo y acero</span>
+      <span>Hecho con ❄ por Jinn</span>
+    </div>
   </footer>
 </div>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h3 id="confirm-title">¿Seguro?</h3>
+  <p id="confirm-text"></p>
+  <form method="dialog" class="row">
+    <button class="btn btn-ghost" value="cancel">Cancelar</button>
+    <button class="btn btn-danger" id="confirm-ok" value="ok">Confirmar</button>
+  </form>
+</dialog>
+
+<script src="/js/app.js?v=213" defer></script>
 </body>
 </html>

@@ -64,7 +64,15 @@ function isNoise(message, err) {
  * @param {string} context
  * @param {Error|any} err
  */
+let _tlAt = 0, _tlCount = 0;
 function logError(context, err) {
+  // v2.6.227 · Envío frenado por el escudo (WhatsApp limitó la cuenta): no es
+  // un fallo del bot. Una línea por minuto en consola, nada al disco.
+  if (err && err.code === "ESDEATH_TIMELOCK") {
+    _tlCount++;
+    if (Date.now() - _tlAt > 60_000) { _tlAt = Date.now(); console.warn(`🛡️ ${_tlCount} envío(s) frenados: cuenta limitada por WhatsApp (último en ${context})`); _tlCount = 0; }
+    return;
+  }
   const timestamp = new Date().toISOString();
   const message = err && err.message ? err.message : String(err);
   const noise = isNoise(message, err);

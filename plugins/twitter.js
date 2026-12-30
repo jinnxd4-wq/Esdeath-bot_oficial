@@ -1,3 +1,4 @@
+const esdeath = require("../lib/esdeath");
 // plugins/twitter.js
 // !twitter / !x / !xdl
 //
@@ -5,7 +6,7 @@
 //   - Scraper propio vía tweeload (info.tweeload.site) — más fiable
 //   - Soporta video (varias calidades) e imágenes
 //   - Caption con texto del tweet
-//   - Guard anti-doble ejecución (enviando)
+//   - Guard anti-doble ejecución por chat (v2.6.205: antes era global para todo el bot)
 //
 // Nota: se mantiene el enfoque de HuTao (tweeload) porque es el más
 // completo para Twitter/X; Alyacore/Evo a veces fallan con X.
@@ -13,18 +14,40 @@ const axios = require("axios");
 const { toSansBold, FRAME_TOP, FRAME_BOTTOM, DIVIDER } = require("../lib/downloadCard");
 const { downloadAndNormalizeVideo } = require("../lib/videoNormalize");
 
-let enviando = false;
+// v2.6.205 · candado por chat (sock + chat): grupos y sub-bots distintos descargan a la vez.
+const enviando = new Set();
 
 const _twitterapi = (id) => `https://info.tweeload.site/status/${id}.json`;
 
-async function getAuthorization() {
-  const { data } = await axios.get("https://pastebin.com/raw/SnCfd4ru", {
-    timeout: 10000,
-  });
-  return data;
-}
+// v2.6.225 · Ya no se lee una cabecera «Authorization» de un pastebin ajeno
+// (cualquiera que editara ese pastebin controlaba lo que mandaba el bot).
+// tweeload se pide sin ella; si la rechaza, el respaldo falla limpio.
 
 async function TwitterDL(url) {
+  // 1) ES-DEATH.API (Vercel)
+  try {
+    const data = await esdeath.twitterDownload(url);
+    const media = [];
+    for (const m of data.media || []) {
+      media.push({ type: m.type || (String(m.url||'').includes('.mp4') ? 'video' : 'photo'), url: m.url });
+    }
+    if (data.download_url && !media.length) {
+      media.push({ type: String(data.download_url).includes('.mp4') ? 'video' : 'photo', url: data.download_url });
+    }
+    if (media.length || data.text) {
+      return {
+        status: 'success',
+        result: {
+          id: data.id,
+          text: data.text || '',
+          media,
+          author: data.author || {},
+        },
+      };
+    }
+  } catch (e) {
+    /* fallback tweeload */
+  }
   const idMatch = String(url).match(/\/([\d]{5,})/);
   if (!idMatch) {
     return {
@@ -38,7 +61,6 @@ async function TwitterDL(url) {
   const response = await axios(_twitterapi(id), {
     method: "GET",
     headers: {
-      Authorization: await getAuthorization(),
       "user-agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.132 Safari/537.36",
     },
@@ -140,19 +162,30 @@ module.exports = {
     if (!/twitter\.com|x\.com/i.test(text)) {
       return reply({ text: "Envía un link válido de Twitter/X." });
     }
-    if (enviando) {
-      return reply({ text: "⏳ Ya hay una descarga de Twitter en curso, espera..." });
+    const lockKey = `${sock?.user?.id || "main"}|${from || "?"}`;
+    if (enviando.has(lockKey)) {
+      return reply({ text: "⏳ Ya hay una descarga de Twitter en curso en este chat, espera..." });
     }
 
-    enviando = true;
+    enviando.add(lockKey);
     if (react) await react("🕒");
 
     try {
-      // 1) Alyacore
+      // 1) ES-DEATH.API primero (v2.6.123)
       try {
         const { fetchAlyacoreDl, pickDlUrl } = require("../lib/alyacoreDl");
         const { downloadAndNormalizeVideo } = require("../lib/videoNormalize");
-        const { data } = await fetchAlyacoreDl("/dl/twitter", { url: text });
+        let data = null;
+        let via = "ES-DEATH.API";
+        try {
+          const res = await esdeath.twitterDownload(text);
+          const dl = res.downloadUrl || res.download_url || res.url || res.video || pickDlUrl(res) || res.media?.[0]?.url;
+          if (!dl) throw new Error("ES-DEATH sin link");
+          data = { ...res, url: dl };
+        } catch (e0) {
+          const r = await fetchAlyacoreDl("/dl/twitter", { url: text });
+          data = r.data; via = r.via;
+        }
         const mediaUrl = pickDlUrl(data) || data?.video || data?.hd;
         if (mediaUrl) {
           const isVideo = /\.mp4|video|twimg/i.test(mediaUrl);
@@ -161,13 +194,13 @@ module.exports = {
               const buffer = await downloadAndNormalizeVideo(mediaUrl, "https://twitter.com/");
               await sock.sendMessage(from, {
                 video: buffer,
-                caption: data?.title || data?.caption || "🐦 *Twitter/X Video*",
+                caption: (data?.title || data?.caption || "🐦 *Twitter/X Video*") + `\n⚡ vía *${via}*`,
                 mimetype: "video/mp4",
               }, { quoted: msg });
             } catch (_) {
               await sock.sendMessage(from, {
                 video: { url: mediaUrl },
-                caption: data?.title || "🐦 *Twitter/X Video*",
+                caption: (data?.title || "🐦 *Twitter/X Video*") + `\n⚡ vía *${via}*`,
               }, { quoted: msg });
             }
           } else {
@@ -292,7 +325,7 @@ module.exports = {
         text: `${FRAME_TOP}\n┊ ⚠️ ⌈ ${toSansBold("ERROR X")} ⌋\n${DIVIDER}\n┊ ${String(error.message || error).slice(0, 250)}\n${FRAME_BOTTOM}`,
       });
     } finally {
-      enviando = false;
+      enviando.delete(lockKey);
     }
   },
 };

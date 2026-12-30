@@ -1,60 +1,109 @@
 <%- include('partials/head') %>
 
-<div class="card">
-  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.8rem;margin-bottom:0.3rem">
-    <h1 style="margin:0">Panel</h1>
-    <% if (premium) { %><span class="badge badge-premium">👑 PREMIUM</span><% } %>
+<section class="card">
+  <div class="dash-head">
+    <div class="hello">
+      <div class="avatar<%= premium ? ' gold' : '' %>" aria-hidden="true"><%= String(user.name || user.email || 'E').trim().charAt(0).toUpperCase() %></div>
+      <div>
+        <h1>Hola, <%= user.name || 'súbdito' %></h1>
+        <p><%= user.email || '' %></p>
+      </div>
+    </div>
+    <div class="row">
+      <% if (premium) { %><span class="badge badge-premium">♛ PREMIUM</span><% } %>
+      <span id="main-online" class="pill <%= botOnline ? 'ok' : 'bad' %>"><%= botOnline ? 'Bot en línea' : 'Bot fuera de línea' %></span>
+    </div>
   </div>
-  <p class="subtitle">
-    Hola, <strong style="color:var(--ice)"><%= user.name || user.email || 'viajero' %></strong>
-  </p>
-
-  <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
-  <% if (success) { %><div class="alert alert-ok"><%= success %></div><% } %>
 
   <div class="stats">
     <div class="stat">
       <strong><%= used %> / <%= slots %></strong>
       <span>Sub-bots usados</span>
+      <div class="slotbar" role="img" aria-label="<%= used %> de <%= slots %> cupos"><i style="width:<%= Math.min(100, Math.round((used / Math.max(1, slots)) * 100)) %>%"></i></div>
     </div>
     <div class="stat">
-      <strong style="color:<%= premium ? 'var(--gold)' : 'var(--ice)' %>"><%= premium ? 'Premium' : 'Normal' %></strong>
+      <strong style="color:<%= premium ? 'var(--gold2)' : 'var(--ice)' %>"><%= premium ? 'Premium' : 'Normal' %></strong>
       <span>Plan actual</span>
+    </div>
+    <div class="stat">
+      <strong><%= typeof memRss !== 'undefined' ? memRss : '—' %></strong>
+      <span>RAM del bot</span>
     </div>
   </div>
 
-  <a class="btn btn-primary" href="/pair">+ Vincular sub-bot</a>
+  <div class="quick">
+    <a class="btn btn-primary" href="/pair">＋ Vincular</a>
+    <a class="btn btn-ghost" href="/comandos">Comandos</a>
+    <a class="btn btn-ghost" href="/stats">Estadísticas</a>
+  </div>
 
-  <h2>❄ Tus sub-bots</h2>
-  <% const active = bots.filter(b => b.status !== 'deleted'); %>
-  <% if (!active.length) { %>
-    <p class="subtitle" style="margin-top:0.5rem">Aún no tienes ninguno. Vincula el primero.</p>
+  <% if (!engine) { %>
+    <div class="alert alert-warn">No detecto el motor de sub-bots en este proceso: el estado mostrado es el último guardado y no se actualiza solo.</div>
+  <% } %>
+
+  <h2 class="sec-title">Tus sub-bots <span class="count"><%= bots.length %></span></h2>
+  <% if (!bots.length) { %>
+    <div class="empty">
+      <div class="big" aria-hidden="true">🧊</div>
+      <p>Aún no tienes ningún sub-bot.</p>
+      <p style="margin-top:.9rem"><a class="btn btn-primary" href="/pair">Vincular el primero</a></p>
+    </div>
   <% } else { %>
-    <div class="bot-list">
-      <% active.forEach(b => { %>
-        <div class="bot-row">
-          <div>
-            <div>
-              +<%= b.phone %>
-              <span class="badge badge-<%= b.type === 'premium' ? 'premium' : 'normal' %>"><%= b.type === 'premium' ? 'Premium' : 'Normal' %></span>
-              <span class="badge badge-<%= b.status %>"><%= b.status %></span>
-            </div>
-            <div class="meta">Creado <%= new Date(b.created_at).toLocaleString() %></div>
+    <div class="bots" data-live>
+      <% bots.forEach(function (b) { %>
+        <article class="bot <%= b.type === 'premium' ? 'premium' : '' %>" data-id="<%= b.id %>" data-state="<%= b.st.key %>">
+          <div class="row between">
+            <span class="phone">+<%= b.phone %></span>
+            <span class="pill <%= b.st.tone %>">
+              <%= b.st.label %><% if (b.st.key === 'pending' && b.st.secondsLeft) { %> · <span data-left="<%= b.st.secondsLeft %>"><%= Math.floor(b.st.secondsLeft / 60) %>:<%= ('0' + (b.st.secondsLeft % 60)).slice(-2) %></span><% } %>
+            </span>
           </div>
-          <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
-            <% if (b.status === 'pending') { %>
-              <form method="post" action="/pair/<%= b.id %>/connected">
-                <button class="btn btn-ghost" type="submit">Marcar conectado</button>
+          <div class="row">
+            <span class="badge badge-<%= b.type === 'premium' ? 'premium' : 'normal' %>"><%= b.type === 'premium' ? '♛ Premium' : 'Normal' %></span>
+          </div>
+          <div class="meta">
+            Creado <%- timeTag(b.created_at) %><% if (b.connected_at) { %><br />Conectado <%- timeTag(b.connected_at) %><% } %>
+          </div>
+
+          <% if (b.st.key === 'pending') { %>
+            <div class="alert alert-info" style="margin:0">Introduce el código en WhatsApp. Se detectará solo. <a href="/pair">Pedir otro</a></div>
+          <% } else if (b.st.key === 'expired') { %>
+            <div class="alert alert-warn" style="margin:0">El código caducó sin vincularse. Quítalo y genera uno nuevo.</div>
+          <% } else if (b.st.key === 'offline') { %>
+            <div class="alert alert-warn" style="margin:0">Se desconectó. Puedes reiniciarlo o, si cerraste la sesión en WhatsApp, desvincularlo y vincular de nuevo.</div>
+          <% } %>
+
+          <div class="bot-actions">
+            <% if (b.canStop) { %>
+              <form method="post" action="/subbots/<%= b.id %>/stop" data-confirm="El sub-bot dejará de responder hasta que lo reinicies." data-confirm-title="¿Detener +<%= b.phone %>?" data-confirm-ok="Detener">
+                <%- include('partials/csrf') %>
+                <button class="btn btn-ghost btn-sm" type="submit">⏸ Detener</button>
               </form>
             <% } %>
-            <form method="post" action="/pair/<%= b.id %>/delete" onsubmit="return confirm('¿Quitar de tu lista?')">
-              <button class="btn btn-danger" type="submit">Eliminar</button>
+            <% if (b.canRestart) { %>
+              <form method="post" action="/subbots/<%= b.id %>/restart">
+                <%- include('partials/csrf') %>
+                <button class="btn btn-primary btn-sm" type="submit">▶ <%= b.st.key === 'offline' ? 'Iniciar' : 'Reiniciar' %></button>
+              </form>
+            <% } %>
+            <form method="post" action="/subbots/<%= b.id %>/delete" data-confirm="Se cerrará la sesión y se borrarán sus datos de vinculación. Para usarlo otra vez tendrás que vincularlo de nuevo." data-confirm-title="¿Desvincular +<%= b.phone %>?" data-confirm-ok="Desvincular">
+              <%- include('partials/csrf') %>
+              <button class="btn btn-danger btn-sm" type="submit"><%= (b.st.key === 'expired') ? 'Quitar' : 'Desvincular' %></button>
             </form>
           </div>
-        </div>
+        </article>
       <% }) %>
     </div>
   <% } %>
-</div>
+
+  <div class="tips">
+    <h3>❄ Cómo vincular</h3>
+    <ol>
+      <li>Pulsa <strong>Vincular</strong> y genera el código de 8 caracteres.</li>
+      <li>En WhatsApp → <em>Dispositivos vinculados</em> → <em>Vincular con número de teléfono</em>.</li>
+      <li>Introduce el código. El panel detecta la conexión y se actualiza solo.</li>
+    </ol>
+  </div>
+</section>
 
 <%- include('partials/foot') %>

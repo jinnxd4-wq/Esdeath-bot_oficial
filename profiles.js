@@ -1,5 +1,5 @@
 // ============================================
-//       NIGHTDRIVE-BOT - SISTEMA DE PERFILES
+//       ESDEATH-BOT - SISTEMA DE PERFILES
 // ============================================
 
 const fs = require("fs");
@@ -78,11 +78,12 @@ function loadProfiles() {
   return _profilesCache;
 }
 
+// RENDIMIENTO: se guarda como mucho 1 vez cada 2 s (antes: en CADA mensaje,
+// x cada sub-bot del grupo → cientos de JSON.stringify del archivo entero).
+const _profilesSaver = require("./lib/debouncedSave").createDebouncedSaver(PROFILES_FILE, { label: "profiles.json" });
 function saveProfiles(data) {
   _profilesCache = data;
-  _profilesWriteQueue = _profilesWriteQueue
-    .then(() => fs.promises.writeFile(PROFILES_FILE, JSON.stringify(data, null, 2)))
-    .catch((e) => console.error("Error guardando perfiles:", e.message));
+  _profilesSaver.schedule(data);
 }
 
 function getProfileUser(data, userId, groupId) {
@@ -100,6 +101,7 @@ function getProfileUser(data, userId, groupId) {
       msgCount: 0,
       afk: null,         // timestamp (ms) desde que está AFK, o null
       afkReason: '',     // motivo del AFK
+      lastActiveAt: 0,   // último mensaje visto (v2.6.185, regla !steal)
     };
   }
   return data.users[key];
@@ -132,12 +134,23 @@ function todayKey() {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
 }
 
+// Borra contadores de más de 45 días (los comandos solo miran 30). Antes el
+// archivo crecía para siempre con una entrada por usuario por día.
+function pruneOldStats(stats) {
+  const cutoff = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+  for (const k of Object.keys(stats)) if (k < cutoff) delete stats[k];
+}
+
 function recordMessageStat(userId, groupId, isCommand) {
   const data = loadProfiles();
   const user = getProfileUser(data, userId, groupId);
   if (!user.stats) user.stats = {};
   const key = todayKey();
-  if (!user.stats[key]) user.stats[key] = { msgs: 0, cmds: 0 };
+  if (!user.stats[key]) {
+    user.stats[key] = { msgs: 0, cmds: 0 };
+    pruneOldStats(user.stats);
+  }
+  user.lastActiveAt = Date.now();
   user.stats[key].msgs += 1;
   if (isCommand) user.stats[key].cmds += 1;
   saveProfiles(data);
@@ -168,7 +181,10 @@ function getMessageStats(userId, groupId, days = 30) {
     totalMsgs += d.msgs || 0;
     totalCmds += d.cmds || 0;
   }
-  return { totalMsgs, totalCmds };
+  // v2.6.178 · Coherencia: los comandos también son mensajes. El histórico
+  // puede traer cmds > msgs (ver claimStatMessage en main.js); se corrige
+  // al leer para que !mensajes nunca muestre imposibles tipo 59/262.
+  return { totalMsgs: Math.max(totalMsgs, totalCmds), totalCmds };
 }
 
 // Ranking de un grupo por mensajes en los últimos `days` días.
@@ -185,6 +201,7 @@ function getMessageRanking(groupId, days = 30) {
       totalMsgs += d.msgs || 0;
       totalCmds += d.cmds || 0;
     }
+    totalMsgs = Math.max(totalMsgs, totalCmds); // v2.6.178 · coherencia
     if (totalMsgs > 0) ranking.push({ userId: user.userId, totalMsgs, totalCmds });
   }
   return ranking.sort((a, b) => b.totalMsgs - a.totalMsgs);
@@ -193,6 +210,15 @@ function getMessageRanking(groupId, days = 30) {
 // ── Comandos ──────────────────────────────────────────────────────────────────
 
 async function cmdProfile(sock, msg, sender, from, mentionedJid, gacha, economy) {
+  // Mención > responder a un mensaje > uno mismo
+  const ctxInfo =
+    msg?.message?.extendedTextMessage?.contextInfo ||
+    msg?.message?.imageMessage?.contextInfo ||
+    msg?.message?.videoMessage?.contextInfo ||
+    null;
+  // v2.6.99 · !profile sin mención muestra SIEMPRE el perfil de
+  // quien lo pide (antes, citar a otro en grupos mostraba el
+  // perfil del citado). Para ver el de otro: menciónalo.
   const targetId = mentionedJid || sender;
   const data = loadProfiles();
   const user = getProfileUser(data, targetId, from);
@@ -200,12 +226,14 @@ async function cmdProfile(sock, msg, sender, from, mentionedJid, gacha, economy)
   const bar = xpBar(currentXP, needed);
   const tag = `@${targetId.split("@")[0]}`;
 
+  const card = {}; // datos extra para la tarjeta con foto
   // Datos de economía
   let walletInfo = "";
   try {
     const ecoData = economy.loadEconomy();
     const ecoUser = economy.getEcoUser(ecoData, targetId, from);
     walletInfo = `\n💰 *Coins:* ${ecoUser.wallet} | 🏦 Banco: ${ecoUser.bank}`;
+    card.coins = ecoUser.wallet; card.bank = ecoUser.bank;
   } catch {}
 
   // Datos de gacha
@@ -216,6 +244,7 @@ async function cmdProfile(sock, msg, sender, from, mentionedJid, gacha, economy)
     const ssrCount = gachaUser.harem.filter(h => h.rarity === "SSR").length;
     gachaInfo = `\n🎴 *Personajes:* ${gachaUser.harem.length} | 🌟 SSR: ${ssrCount}`;
     if (gachaUser.favorito) gachaInfo += `\n💖 *Favorito:* ${gachaUser.favorito}`;
+    card.chars = gachaUser.harem.length; card.ssr = ssrCount; card.favorite = gachaUser.favorito || null;
   } catch {}
 
   // Pareja
@@ -230,6 +259,7 @@ async function cmdProfile(sock, msg, sender, from, mentionedJid, gacha, economy)
     const [d, m, y] = user.birthday.split("/");
     const months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
     bdayInfo = `\n🎂 *Cumpleaños:* ${d} ${months[parseInt(m) - 1]} ${y}`;
+    card.birthday = `${d} ${months[parseInt(m) - 1] || ""}`.trim();
   }
 
   const genreEmoji = user.genre === "hombre" ? "♂️" : user.genre === "mujer" ? "♀️" : "❓";
@@ -252,6 +282,47 @@ async function cmdProfile(sock, msg, sender, from, mentionedJid, gacha, economy)
     `${walletInfo}` +
     `${gachaInfo}\n` +
     `┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄`;
+
+  // Tarjeta con la FOTO DE PERFIL real del usuario. Si algo falla → solo texto.
+  try {
+    const { resolveAvatarBuffer } = require("./lib/welcomeCard");
+    const { buildProfileCard } = require("./lib/profileCard");
+    const avatarBuffer = await resolveAvatarBuffer(sock, [targetId]).catch(() => null);
+
+    // Puesto dentro de ESTE grupo/chat (por XP)
+    const inChat = Object.values(data.users)
+      .filter((u) => u.groupId === from)
+      .sort((a, b) => (b.xp || 0) - (a.xp || 0));
+    const pos = inChat.findIndex((u) => u.userId === targetId);
+
+    const number = String(targetId).split("@")[0].split(":")[0];
+    const isSelf = targetId === sender;
+    const name = (isSelf && msg?.pushName) || user.name || `@${number}`;
+
+    const png = await buildProfileCard({
+      avatarBuffer,
+      name,
+      number: /^\d{6,}$/.test(number) ? number : "",
+      bio: user.description || "",
+      level, xp: currentXP, xpNeeded: needed, totalXp: user.xp || 0,
+      // v2.6.95: en privado no hay «puesto en el grupo» que mostrar.
+      rankPos: String(from).endsWith("@g.us") && pos >= 0 ? pos + 1 : null,
+      rankTotal: String(from).endsWith("@g.us") ? (inChat.length || null) : null,
+      msgs: user.msgCount || 0,
+      genre: user.genre ? user.genre.charAt(0).toUpperCase() + user.genre.slice(1) : null,
+      hobby: user.hobby || null,
+      partner: user.partner ? `@${user.partner.split("@")[0]}` : null,
+      ...card,
+    });
+    // Guardar el nombre visible para cuando otros vean este perfil
+    if (isSelf && msg?.pushName && user.name !== msg.pushName) {
+      try { user.name = String(msg.pushName).slice(0, 40); saveProfiles(data); } catch (_) {}
+    }
+    await sock.sendMessage(from, { image: png, caption: text, mentions }, { quoted: msg });
+    return;
+  } catch (e) {
+    try { console.warn("[perfil] tarjeta con foto falló, envío texto:", e?.message || e); } catch (_) {}
+  }
 
   await sock.sendMessage(from, { text, mentions }, { quoted: msg });
 }
@@ -405,7 +476,7 @@ async function cmdDelHobby(sock, msg, sender, from) {
 }
 
 // ── Matrimonio ───────────────────────────────────────────────────────────────
-// Propuestas pendientes en memoria: marriageProposals[from][proposerId] = targetId
+// Propuestas pendientes en memoria (ver cmdMarry, v2.6.221).
 const marriageProposals = {};
 
 function spouseWord(genre) {
@@ -416,21 +487,51 @@ function marriedWord(genre) {
   return genre === "mujer" ? "casada" : genre === "hombre" ? "casado" : "casadx";
 }
 
-async function cmdMarry(sock, msg, sender, from, mentionedJid) {
+// v2.6.221 · !marry arreglado (sobre todo en privado).
+// WhatsApp a veces nombra a la MISMA persona de dos formas: con su número
+// (@s.whatsapp.net, a veces con sufijo de dispositivo :NN) o con su código
+// interno @lid. La propuesta se guardaba con una forma y la respuesta llegaba
+// con la otra → la comparación exacta fallaba y el bot hacía OTRA propuesta en
+// vez de casarlos. Ahora main.js pasa en `opts` una identidad canónica
+// (número real cuando se puede resolver) y TODAS las formas conocidas de cada
+// persona; la propuesta se compara por esas identidades.
+function _digits(jid) {
+  return String(jid || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, "");
+}
+function _idSet(list) {
+  const out = new Set();
+  for (const j of list || []) { const d = _digits(j); if (d) out.add(d); }
+  return out;
+}
+function _overlap(a, b) {
+  for (const x of a) if (b.has(x)) return true;
+  return false;
+}
+// Propuestas pendientes: marriageProposals[scope] = [{ proposerKey, proposerIds, targetKey, targetIds, timer }]
+// scope = el grupo, o "pv" en privados (así ambos lados coinciden aunque el
+// chat llegue como @lid en un mensaje y como número en el otro).
+
+async function cmdMarry(sock, msg, sender, from, mentionedJid, opts = {}) {
   if (!mentionedJid) {
     await sock.sendMessage(from, { text: `Usa: *!marry @usuario*` });
     return;
   }
-  if (mentionedJid === sender) {
+  const isGroup = opts.isGroup != null ? !!opts.isGroup : String(from || "").endsWith("@g.us");
+  // Clave de perfil (la misma que usan !profile/XP) y set de identidades.
+  const senderKey = opts.senderKey || sender;
+  const targetKey = opts.targetKey || mentionedJid;
+  const senderIds = _idSet([sender, senderKey, ...(opts.senderAliases || [])]);
+  const targetIds = _idSet([mentionedJid, targetKey, ...(opts.targetAliases || [])]);
+
+  if (_overlap(senderIds, targetIds)) {
     const data0 = loadProfiles();
-    const self0 = getProfileUser(data0, sender, from);
+    const self0 = getProfileUser(data0, senderKey, from);
     await sock.sendMessage(from, { text: `❌ No puedes proponerte matrimonio a ti ${marriedWord(self0.genre)}.` });
     return;
   }
 
   const data = loadProfiles();
-  const user = getProfileUser(data, sender, from);
-  const target = getProfileUser(data, mentionedJid, from);
+  const user = getProfileUser(data, senderKey, from);
 
   if (user.partner) {
     await sock.sendMessage(from, {
@@ -439,143 +540,292 @@ async function cmdMarry(sock, msg, sender, from, mentionedJid) {
     });
     return;
   }
+
+  const scope = isGroup ? from : "pv";
+  const list = (marriageProposals[scope] = marriageProposals[scope] || []);
+
+  // ¿La persona mencionada ya le había propuesto a quien escribe ahora? → se confirma.
+  const idx = list.findIndex((p) => _overlap(p.proposerIds, targetIds) && _overlap(p.targetIds, senderIds));
+  // Registro del otro: la clave con la que ESA persona hizo la propuesta
+  // (su clave real de perfil), no la forma en que la mencionan ahora.
+  const otherKey = idx >= 0 ? list[idx].proposerKey : targetKey;
+  const target = getProfileUser(data, otherKey, from);
+
   if (target.partner) {
     await sock.sendMessage(from, {
-      text: `❌ @${mentionedJid.split("@")[0]} ya está ${marriedWord(target.genre)} con @${target.partner.split("@")[0]}.`,
-      mentions: [mentionedJid, target.partner],
+      text: `❌ @${otherKey.split("@")[0]} ya está ${marriedWord(target.genre)} con @${target.partner.split("@")[0]}.`,
+      mentions: [otherKey, target.partner],
     });
     return;
   }
 
-  marriageProposals[from] = marriageProposals[from] || {};
-
-  // ¿El destinatario ya le había propuesto matrimonio a quien envía ahora? → se confirma
-  if (marriageProposals[from][mentionedJid] === sender) {
-    delete marriageProposals[from][mentionedJid];
-    user.partner = mentionedJid;
-    target.partner = sender;
+  if (idx >= 0) {
+    const p = list[idx];
+    try { clearTimeout(p.timer); } catch (_) {}
+    list.splice(idx, 1);
+    user.partner = otherKey;
+    target.partner = senderKey;
     saveProfiles(data);
 
     await sock.sendMessage(from, {
       text:
         `✩.･:｡≻───── ⋆♡⋆ ─────.•:｡✩\n` +
         `¡Se han Casado! ฅ^•ﻌ•^ฅ*:･ﾟ✧\n\n` +
-        `•.¸♡ ${spouseWord(user.genre)} @${sender.split("@")[0]} ♡¸.•\n` +
-        `•.¸♡ ${spouseWord(target.genre)} @${mentionedJid.split("@")[0]} ♡¸.•\n\n` +
+        `•.¸♡ ${spouseWord(user.genre)} @${senderKey.split("@")[0]} ♡¸.•\n` +
+        `•.¸♡ ${spouseWord(target.genre)} @${otherKey.split("@")[0]} ♡¸.•\n\n` +
         `\`Disfruten de su luna de miel\`\n\n` +
         `✩.･:｡≻───── ⋆♡⋆ ─────.•:｡✩`,
-      mentions: [sender, mentionedJid],
+      mentions: [senderKey, otherKey],
     }, { quoted: msg });
     return;
   }
 
-  // Nueva propuesta, expira en 2 minutos
-  marriageProposals[from][sender] = mentionedJid;
-  setTimeout(() => {
-    if (marriageProposals[from]?.[sender] === mentionedJid) {
-      delete marriageProposals[from][sender];
-    }
-  }, 120000);
+  // Nueva propuesta (reemplaza una anterior del mismo proponente), expira en 2 minutos.
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (_overlap(list[i].proposerIds, senderIds)) { try { clearTimeout(list[i].timer); } catch (_) {} list.splice(i, 1); }
+  }
+  const prop = { proposerKey: senderKey, proposerIds: senderIds, targetKey, targetIds };
+  prop.timer = setTimeout(() => {
+    const l = marriageProposals[scope];
+    if (!l) return;
+    const i = l.indexOf(prop);
+    if (i >= 0) l.splice(i, 1);
+    if (!l.length) delete marriageProposals[scope];
+  }, Number(opts.expireMs) || 120000);
+  if (prop.timer && typeof prop.timer.unref === "function") prop.timer.unref();
+  list.push(prop);
 
   await sock.sendMessage(from, {
     text:
-      `♡ @${mentionedJid.split("@")[0]}, el usuario @${sender.split("@")[0]} te ha enviado una propuesta de matrimonio, ¿aceptas? •(=^●ω●^=)•\n\n` +
+      `♡ @${targetKey.split("@")[0]}, el usuario @${senderKey.split("@")[0]} te ha enviado una propuesta de matrimonio, ¿aceptas? •(=^●ω●^=)•\n\n` +
       `⚘ *Responde con:*\n` +
-      `> ● *!marry @${sender.split("@")[0]}* para confirmar.\n` +
+      `> ● *!marry @${senderKey.split("@")[0]}* para confirmar.\n` +
       `> ● La propuesta expirará en 2 minutos.`,
-    mentions: [sender, mentionedJid],
+    mentions: [senderKey, targetKey],
   }, { quoted: msg });
 }
 
-async function cmdDivorce(sock, msg, sender, from) {
+async function cmdDivorce(sock, msg, sender, from, opts = {}) {
   const data = loadProfiles();
-  const user = getProfileUser(data, sender, from);
+  const senderKey = opts.senderKey || sender;
+  const user = getProfileUser(data, senderKey, from);
 
   if (!user.partner) {
     await sock.sendMessage(from, { text: `❌ No estás ${marriedWord(user.genre)} con nadie.` });
     return;
   }
 
-  const partnerUser = getProfileUser(data, user.partner, from);
   const exPartner = user.partner;
+  const myIds = _idSet([sender, senderKey, ...(opts.senderAliases || [])]);
+  const partnerIds = _idSet([exPartner, ...(opts.partnerAliases || [])]);
   user.partner = null;
+  // v2.6.221 · Limpia la pareja en el registro del otro aunque esté guardado
+  // con otra forma de su número (@lid / número / sufijo de dispositivo).
+  const partnerUser = getProfileUser(data, exPartner, from);
   partnerUser.partner = null;
+  for (const u of Object.values(data.users || {})) {
+    if (!u || u.groupId !== from || !u.partner) continue;
+    if (!_overlap(_idSet([u.userId]), partnerIds)) continue;
+    if (_overlap(_idSet([u.partner]), myIds)) u.partner = null;
+  }
   saveProfiles(data);
 
   await sock.sendMessage(from, {
     text:
-      `💔 *@${sender.split("@")[0]}* se divorció de *@${exPartner.split("@")[0]}*.\n\n` +
+      `💔 *@${senderKey.split("@")[0]}* se divorció de *@${exPartner.split("@")[0]}*.\n\n` +
       `_Fin de una historia..._ 😢`,
-    mentions: [sender, exPartner],
+    mentions: [senderKey, exPartner],
   }, { quoted: msg });
 }
 
-async function cmdAfk(sock, msg, sender, from, args) {
+// v2.6.222 · AFK mejorado:
+//  - Avisa CADA vez que otro mensaje menciona o cita a alguien AFK (antes
+//    había un silencio de 60 s por persona y por chat).
+//  - Todas las menciones del mensaje, no solo la primera; si hay varios
+//    AFK sale un solo aviso con todos.
+//  - Reconoce a la persona aunque WhatsApp la mande como @lid, número o con
+//    sufijo de dispositivo (:12@).
+//  - Mandar !afk otra vez estando AFK solo cambia el motivo (antes decía
+//    "dejaste de estar AFK" y lo volvía a poner).
+//  - Anti-flood mínimo: si la MISMA persona cita/menciona al MISMO AFK más
+//    de 3 veces en 10 s, se salta el aviso (solo spam real).
+// Sigue: un solo aviso por mensaje entre todos los bots (claim por id) y
+// solo el bot primario del grupo cuando hay uno (eso lo decide main.js).
+const AFK_FLOOD_WINDOW_MS = 10_000;
+const AFK_FLOOD_MAX = 3;
+const __afkFlood = new Map(); // `${from}|${senderBare}|${targetBare}` -> [timestamps]
+
+function afkBare(jid) {
+  return String(jid || "").split("@")[0].split(":")[0].replace(/[^0-9a-zA-Z]/g, "");
+}
+
+function afkFloodAllow(key, now = Date.now()) {
+  if (__afkFlood.size > 3000) {
+    for (const [k, arr] of __afkFlood) if (!arr.length || now - arr[arr.length - 1] > AFK_FLOOD_WINDOW_MS) __afkFlood.delete(k);
+  }
+  const arr = (__afkFlood.get(key) || []).filter((t) => now - t < AFK_FLOOD_WINDOW_MS);
+  arr.push(now);
+  __afkFlood.set(key, arr);
+  return arr.length <= AFK_FLOOD_MAX;
+}
+
+function cleanAfkReason(args) {
+  const r = (Array.isArray(args) ? args.join(" ") : String(args || "")).replace(/\s+/g, " ").trim().slice(0, 200);
+  return r || "Sin especificar";
+}
+
+// Registros AFK activos de este chat (cualquier forma de ID).
+function afkRecordsIn(data, from) {
+  const out = [];
+  for (const u of Object.values(data.users || {})) {
+    if (!u || u.groupId !== from) continue;
+    if (typeof u.afk === "number" && u.afk > 0) out.push(u);
+  }
+  return out;
+}
+
+async function aliasBares(resolve, jid) {
+  const set = new Set([afkBare(jid)]);
+  if (typeof resolve === "function" && jid) {
+    try {
+      const r = await resolve(jid);
+      for (const a of [r?.canon, ...(r?.aliases || [])]) if (a) set.add(afkBare(a));
+    } catch (_) {}
+  }
+  set.delete("");
+  return set;
+}
+
+async function cmdAfk(sock, msg, sender, from, args, opts = {}) {
   const data = loadProfiles();
-  const user = getProfileUser(data, sender, from);
-  user.afk = Date.now();
-  user.afkReason = args.join(" ") || "Sin especificar";
+  const reason = cleanAfkReason(args);
+  // ¿Ya estaba AFK (en cualquier forma de su ID)? Entonces solo se
+  // actualiza el motivo y se conserva desde cuándo está ausente.
+  const mine = await aliasBares(opts.resolve, sender);
+  const prev = afkRecordsIn(data, from).filter((u) => mine.has(afkBare(u.userId)));
+  // Si ya estaba AFK se actualiza ese mismo registro (no se crea otro
+  // con otra forma del ID).
+  const user = prev[0] || getProfileUser(data, sender, from);
+  const since = prev.reduce((m, u) => Math.min(m, u.afk), Infinity);
+  const already = Number.isFinite(since);
+  user.afk = already ? since : Date.now();
+  user.afkReason = reason;
+  for (const u of prev) if (u !== user) { u.afk = null; u.afkReason = ""; }
   saveProfiles(data);
   const tag = `@${sender.split("@")[0]}`;
-  await sock.sendMessage(from, {
-    text: `💤 *${tag}* estará AFK.\n> ○ Motivo » *${user.afkReason}*`,
-    mentions: [sender],
-  }, { quoted: msg });
+  const text = already
+    ? `💤 *${tag}* sigue AFK.\n> ○ Nuevo motivo » *${reason}*\n> ○ Ausente desde hace » *${formatTiempo(Date.now() - user.afk)}*`
+    : `💤 *${tag}* estará AFK.\n> ○ Motivo » *${reason}*\n> _Si alguien te menciona o te cita, aviso que no estás._`;
+  await sock.sendMessage(from, { text, mentions: [sender] }, { quoted: msg });
 }
 
 // Se ejecuta en CADA mensaje (como addMessageXP):
 // 1) Si el que envía estaba AFK, lo quita del modo AFK y le da recompensa en coins.
 // 2) Si el mensaje menciona o cita a alguien que está AFK, avisa que está ausente.
-async function checkAfk(sock, msg, sender, from, mentionedJid, quotedSender, economy) {
+// mentioned: string o lista de JIDs mencionados. opts.resolve(jid) →
+// { canon, aliases } (main.js resolveUserIdentity). opts.isAfkCommand →
+// el mensaje es el propio !afk (no se quita el AFK). opts.ignoreJids →
+// IDs de bots (no se avisa por citar al bot).
+const __afkMsgClaim = require("./lib/messageGuard").createClaim(10 * 60_000);
+
+async function checkAfk(sock, msg, sender, from, mentioned, quotedSender, economy, opts = {}) {
+  if (msg?.key?.id && !__afkMsgClaim(`${from}|${msg.key.id}`)) return;
   const data = loadProfiles();
-  const user = getProfileUser(data, sender, from);
+  let afkHere = afkRecordsIn(data, from);
+  if (!afkHere.length) return; // lo normal: nadie AFK en este chat → nada que hacer
 
-  if (typeof user.afk === "number" && user.afk > 0) {
-    const ms = Date.now() - user.afk;
-    const minutos = Math.floor(ms / 60000);
-    const horas = Math.floor(ms / 3600000);
-    let coins = minutos * 8;
-    const bonos = Math.floor(horas / 3);
-    for (let i = 0; i < bonos; i++) {
-      coins += Math.floor(Math.random() * (1500 - 300 + 1)) + 300;
-    }
-    let recompensa = "";
-    if (coins > 0 && economy) {
-      try {
-        const ecoData = economy.loadEconomy();
-        const ecoUser = economy.getEcoUser(ecoData, sender);
-        ecoUser.wallet = (ecoUser.wallet || 0) + coins;
-        economy.saveEconomy(ecoData);
-        recompensa = `\n> ○ Recompensa » *${coins} coins*`;
-      } catch { /* economía no disponible, se ignora la recompensa */ }
-    }
-    const tiempo = formatTiempo(ms);
-    const tag = `@${sender.split("@")[0]}`;
-    user.afk = null;
-    user.afkReason = "";
-    saveProfiles(data);
-    await sock.sendMessage(from, {
-      text: `👋 *${tag}* dejaste de estar AFK.\n> ○ Tiempo inactivo » *${tiempo}*${recompensa}`,
-      mentions: [sender],
-    }, { quoted: msg });
-  }
+  // Alias de cada registro AFK (pueden estar guardados como @lid o número).
+  const recBares = new Map();
+  for (const u of afkHere) recBares.set(u, await aliasBares(opts.resolve, u.userId));
+  const matches = (bares) => afkHere.filter((u) => [...recBares.get(u)].some((b) => bares.has(b)));
 
-  const jids = [...new Set([mentionedJid, quotedSender].filter(Boolean))];
-  for (const jid of jids) {
-    if (jid === sender) continue;
-    const target = getProfileUser(data, jid, from);
-    if (typeof target.afk !== "number" || target.afk <= 0) continue;
-    const ms = Date.now() - target.afk;
-    const tiempo = formatTiempo(ms);
-    const tag = `@${jid.split("@")[0]}`;
-    await sock.sendMessage(from, {
-      text: `💤 *${tag}* está AFK.\n> ○ Motivo » *${target.afkReason || "sin especificar"}*\n> ○ Tiempo inactivo » *${tiempo}*`,
-      mentions: [jid],
-    }, { quoted: msg });
+  // 1) El que escribe vuelve.
+  const senderBares = await aliasBares(opts.resolve, sender);
+  if (!opts.isAfkCommand) {
+    const back = matches(senderBares);
+    if (back.length) {
+      const since = back.reduce((m, u) => Math.min(m, u.afk), Infinity);
+      const ms = Date.now() - since;
+      const minutos = Math.floor(ms / 60000);
+      const horas = Math.floor(ms / 3600000);
+      let coins = minutos * 8;
+      const bonos = Math.floor(horas / 3);
+      for (let i = 0; i < bonos; i++) {
+        coins += Math.floor(Math.random() * (1500 - 300 + 1)) + 300;
+      }
+      let recompensa = "";
+      if (coins > 0 && economy) {
+        try {
+          const ecoData = economy.loadEconomy();
+          const ecoUser = economy.getEcoUser(ecoData, sender);
+          ecoUser.wallet = (ecoUser.wallet || 0) + coins;
+          economy.saveEconomy(ecoData);
+          recompensa = `\n> ○ Recompensa » *${coins} coins*`;
+        } catch { /* economía no disponible, se ignora la recompensa */ }
+      }
+      for (const u of back) { u.afk = null; u.afkReason = ""; }
+      saveProfiles(data);
+      afkHere = afkHere.filter((u) => !back.includes(u));
+      const tag = `@${sender.split("@")[0]}`;
+      await sock.sendMessage(from, {
+        text: `👋 *${tag}* dejaste de estar AFK.\n> ○ Tiempo inactivo » *${formatTiempo(ms)}*${recompensa}`,
+        mentions: [sender],
+      }, { quoted: msg });
+    }
   }
+  if (!afkHere.length) return;
+
+  // 2) Menciones (todas) + mensaje citado.
+  const list = [...(Array.isArray(mentioned) ? mentioned : [mentioned]), quotedSender].filter(Boolean);
+  const ignore = new Set((opts.ignoreJids || []).map(afkBare).filter(Boolean));
+  const senderKey = afkBare(sender);
+  const found = new Map(); // registro AFK -> jid con el que se le mencionó
+  for (const jid of [...new Set(list)]) {
+    const bares = await aliasBares(opts.resolve, jid);
+    if ([...bares].some((b) => senderBares.has(b) || ignore.has(b))) continue;
+    for (const u of matches(bares)) if (!found.has(u)) found.set(u, jid);
+  }
+  if (!found.size) return;
+
+  const lines = [];
+  const mentions = [];
+  const now = Date.now();
+  for (const [u, jid] of found) {
+    const tBare = afkBare(u.userId);
+    if (!afkFloodAllow(`${from}|${senderKey}|${tBare}`, now)) continue;
+    const tagJid = String(u.userId || jid);
+    mentions.push(tagJid);
+    lines.push(
+      `💤 *@${tagJid.split("@")[0]}* está AFK.\n` +
+      `> ○ Motivo » *${u.afkReason || "Sin especificar"}*\n` +
+      `> ○ Tiempo inactivo » *${formatTiempo(now - u.afk)}*`
+    );
+  }
+  if (!lines.length) return;
+  await sock.sendMessage(from, { text: lines.join("\n\n"), mentions }, { quoted: msg });
+}
+
+// v2.6.185 · Inactividad de un usuario para la regla de !steal:
+// AFK manda (inactivo desde que se puso AFK); si no, último mensaje
+// visto en cualquier grupo (lastActiveAt, o lastXP histórico).
+// Devuelve { known, inactiveMs, afk } — known=false si no hay dato.
+function getInactivity(userId, groupId) {
+  const data = loadProfiles();
+  const bare = String(userId || "").split("@")[0].split(":")[0];
+  let last = 0, afk = 0;
+  for (const u of Object.values(data.users || {})) {
+    const ub = String(u.userId || "").split("@")[0].split(":")[0];
+    if (ub !== bare) continue;
+    last = Math.max(last, u.lastActiveAt || 0, u.lastXP || 0);
+    if (typeof u.afk === "number" && u.afk > 0) afk = Math.max(afk, u.afk);
+  }
+  if (afk) return { known: true, inactiveMs: Date.now() - afk, afk: true };
+  if (last) return { known: true, inactiveMs: Date.now() - last, afk: false };
+  return { known: false, inactiveMs: 0, afk: false };
 }
 
 module.exports = {
+  getInactivity,
   cmdProfile, cmdLevel, cmdLeaderboard,
   cmdSetDescription, cmdDelDescription,
   cmdSetGenre, cmdDelGenre,

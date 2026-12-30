@@ -5,9 +5,10 @@
 //   - Link directo o búsqueda
 //   - Flag --mp3 / -mp3
 //   - Caption unificado
-//   - Backends: Esdeath API → Alyacore
+//   - Backends: Alyacore → Esdeath API → OptiShield
 //   - Videos siempre normalizados (H.264/AAC)
 const esdeath = require("../lib/esdeath");
+const { buildSongAudioMessage, prepareTaggedSong } = require("../lib/songSend");
 const { fetchAlyacoreDl, pickDlUrl } = require("../lib/alyacoreDl");
 const { downloadAndNormalizeVideo } = require("../lib/videoNormalize");
 const { getBuffer } = require("../lib/getBuffer");
@@ -44,7 +45,7 @@ function buildCaption(data, source) {
     id && unique
       ? `https://www.tiktok.com/@${unique}/video/${id}`
       : data.url || "";
-  const apiLabel = source || data._source || "Esdeath";
+  const apiLabel = source || data._source || "ES-DEATH.API";
 
   return [
     FRAME_TOP,
@@ -84,7 +85,7 @@ async function downloadByUrlEsdeath(url, isMp3) {
       thumbnail: res.cover || res.thumbnail,
     },
     mediaUrl,
-    source: "Esdeath",
+    source: "ES-DEATH.API",
   };
 }
 
@@ -95,7 +96,7 @@ async function downloadByUrlAlyacore(url, isMp3) {
   if (!mediaUrl) {
     throw new Error(`Sin enlace descargable. ${String(raw).slice(0, 150)}`);
   }
-  return { data, mediaUrl, source: "Alyacore" };
+  return { data, mediaUrl, source: require("../lib/alyacoreDl").apiLabel() };
 }
 
 async function downloadByUrlOpti(url, isMp3) {
@@ -124,17 +125,41 @@ async function downloadByUrlOpti(url, isMp3) {
 }
 
 async function downloadByUrl(url, isMp3) {
-  // 1) ES-DEATH.API (principal)
+  // 1) ES-DEATH.API primero (v2.6.122)
   try {
     return await downloadByUrlEsdeath(url, isMp3);
   } catch (e) {
-    console.warn(`[tt] Esdeath falló:`, e.message);
+    console.warn(`[tt] ES-DEATH.API falló:`, e.message);
   }
-  // 2) Alyacore (fallback)
+  // v2.6.223 · Si ALYACORE_BASE ya apunta a Altare, «Alyacore» es la misma
+  // ES-DEATH.API: preguntarle otra vez solo duplicaba la espera.
+  const alyaIsEsdeath = require("../lib/alyacoreDl").apiLabel() === "ES-DEATH.API";
+  if (!alyaIsEsdeath) {
+    // 2) Alyacore /dl/tiktok (+v2)
+    try {
+      return await downloadByUrlAlyacore(url, isMp3);
+    } catch (e) {
+      console.warn(`[tt] Alyacore falló:`, e.message);
+    }
+    // 2b) Alyacore /dl/tiktokv2
+    try {
+      return await require("../lib/alyacoreDl").tiktokV2(url, isMp3);
+    } catch (e) {
+      console.warn(`[tt] Alyacore v2 falló:`, e.message);
+    }
+  }
+  // 1c) Salya (respaldo, v2.6.30): Tiktok_videodl para video, download_audio
+  // para audio. Verificado en vivo: videodl devuelve video_url directo.
   try {
-    return await downloadByUrlAlyacore(url, isMp3);
+    const salya = require("../lib/salya");
+    if (isMp3) {
+      const a = await salya.salyaDownloadAudio(url);
+      return { data: { title: a.title }, mediaUrl: a.fileUrl, source: "Salya" };
+    }
+    const v = await salya.salyaTiktokVideo(url);
+    return { data: { title: v.title }, mediaUrl: v.videoUrl, source: "Salya" };
   } catch (e) {
-    console.warn(`[tt] Alyacore falló:`, e.message);
+    console.warn(`[tt] Salya falló:`, e.message);
   }
   // 3) OptiShield
   try {
@@ -146,24 +171,9 @@ async function downloadByUrl(url, isMp3) {
 }
 
 async function searchTiktok(query) {
-  // Primero Esdeath search
-  try {
-    const res = await esdeath.tiktokSearch(query);
-    const items = res.items || res.results || [];
-    if (items.length) return items;
-  } catch (e) {
-    console.warn(`[tt search] Esdeath:`, e.message);
-  }
-  // Fallback Alyacore
-  try {
-    const { data } = await fetchAlyacoreDl("/search/tiktok", { query });
-    if (Array.isArray(data)) return data;
-    if (Array.isArray(data?.videos)) return data.videos;
-    if (Array.isArray(data?.results)) return data.results;
-  } catch (e) {
-    console.warn(`[tt search] Alyacore:`, e.message);
-  }
-  return [];
+  // Cadena compartida con !tts (lib/tiktokSearch.js): API propia primero.
+  const { searchTiktokVideos } = require("../lib/tiktokSearch");
+  return searchTiktokVideos(query, { count: 10 });
 }
 
 module.exports = {
@@ -195,36 +205,56 @@ module.exports = {
       // ── Link directo ────────────────────────────────────────────────────
       if (urls.length) {
         const url = urls[0];
-        const { data, mediaUrl, source } = await downloadByUrl(url, isMp3);
+        let downloaded = null;
+        try {
+          downloaded = await downloadByUrl(url, isMp3);
+        } catch (e) {
+          // v2.6.30 · Salya: si el link es un slideshow de fotos no hay
+          // video que bajar — se mandan las imágenes (máx. 10).
+          if (!isMp3) {
+            try {
+              const { salyaTiktokSlides } = require("../lib/salya");
+              const { slides } = await salyaTiktokSlides(url);
+              for (let i = 0; i < Math.min(slides.length, 10); i++) {
+                await sock.sendMessage(
+                  from,
+                  { image: { url: slides[i] }, caption: i === 0 ? `🖼️ *TikTok slideshow* · ${slides.length} foto(s)` : undefined },
+                  { quoted: msg }
+                );
+              }
+              if (react) await react("✅");
+              return;
+            } catch (_) {}
+          }
+          throw e;
+        }
+        const { data, mediaUrl, source } = downloaded;
         const caption = buildCaption(data, source);
         console.log(`[tt] fuente: ${source}`);
 
         if (isMp3) {
+          // v2.6.147 · Sin foto/tarjeta previa: el audio lleva su
+          // tarjeta con portada/título (externalAdReply). Antes salían
+          // dos mensajes con los mismos datos.
           const thumb = data.thumbnail || data.cover || data.thumb || null;
-          if (thumb) {
-            await sock.sendMessage(
-              from,
-              { image: { url: thumb }, caption },
-              { quoted: msg }
-            );
-          } else {
-            await reply({ text: caption });
-          }
           let audioPayload = { url: mediaUrl };
           try {
             const buf = await getBuffer(mediaUrl, { timeoutMs: 90_000 });
             if (buf && buf.length > 1000) audioPayload = buf;
           } catch (_) {}
+          const ttMeta = {
+            title: data.title || "TikTok",
+            artist: data.author || data.author_name || data.nickname,
+            thumbnail: thumb,
+            lyrics_embedded: Boolean(data.lyrics_embedded || data.tags_embedded || data.music_info?.lyrics_embedded),
+            sourceUrl: url,
+          };
+          const taggedTt = Buffer.isBuffer(audioPayload)
+            ? await prepareTaggedSong(audioPayload, ttMeta)
+            : null;
           await sock.sendMessage(
             from,
-            {
-              audio: audioPayload,
-              mimetype: "audio/mpeg",
-              fileName: `${(data.title || "tiktok").slice(0, 40)}.mp3`.replace(
-                /[\\/:*?"<>|]/g,
-                "_"
-              ),
-            },
+            buildSongAudioMessage(taggedTt ? taggedTt.buffer : audioPayload, ttMeta),
             { quoted: msg }
           );
         } else {
@@ -272,24 +302,19 @@ module.exports = {
             : null);
         if (!link) throw new Error("El resultado de búsqueda no trae enlace.");
         const { data, mediaUrl } = await downloadByUrl(link, true);
-        const caption = buildCaption({ ...first, ...data });
         const thumb = data.thumbnail || first.thumbnail || first.cover;
-        if (thumb) {
-          await sock.sendMessage(
-            from,
-            { image: { url: thumb }, caption },
-            { quoted: msg }
-          );
-        } else {
-          await reply({ text: caption });
-        }
+        // v2.6.147 · Un solo mensaje: el audio con su tarjeta.
         await sock.sendMessage(
           from,
-          {
-            audio: { url: mediaUrl },
-            mimetype: "audio/mpeg",
-            fileName: `${(data.title || first.title || "tiktok").slice(0, 40)}.mp3`,
-          },
+          buildSongAudioMessage(
+            { url: mediaUrl },
+            {
+              title: data.title || first.title || "TikTok",
+              artist: data.author || first.author?.nickname || first.author?.unique_id,
+              thumbnail: thumb,
+              sourceUrl: link,
+            }
+          ),
           { quoted: msg }
         );
       } else {

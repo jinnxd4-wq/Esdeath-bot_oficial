@@ -44,12 +44,14 @@ function readAll() {
 // consola pero sin responder nunca más a medida que crecía el archivo.
 let _writeQueue = Promise.resolve();
 
+// RENDIMIENTO: escrituras agrupadas (máx. 1 cada 2 s). La caché en memoria
+// se actualiza al instante, así que los cambios se ven enseguida.
+let _saver = null;
 function writeAll(data) {
   ensureFile();
   cache = data;
-  _writeQueue = _writeQueue
-    .then(() => fs.promises.writeFile(DB_FILE, JSON.stringify(data, null, 2)))
-    .catch((err) => console.error("db.js: error guardando botSettings.json →", err?.message || err));
+  if (!_saver) _saver = require("./lib/debouncedSave").createDebouncedSaver(DB_FILE, { label: "botSettings.json" });
+  _saver.schedule(data);
 }
 
 // Devuelve el objeto de configuración guardado para un JID de bot (o {} si no hay nada).

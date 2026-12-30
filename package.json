@@ -1,58 +1,68 @@
 {
-  "name": "nightdrive-bot",
-  "version": "2.0.3",
-  "description": "Bot de WhatsApp Esdeath desarrollado por Jinn",
-  "main": "main.js",
+  "name": "esdeath-bot",
+  "version": "2.6.227",
+  "description": "Bot de WhatsApp Esdeath — Baileys + Node.js. Stickers, IA, economía, gacha, sub-bots y panel web.",
+  "main": "index.js",
   "engines": {
-    "node": "24.x"
+    "node": ">=18"
   },
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "prestart": "npm install --omit=dev",
+    "boot": "node index.js",
     "postinstall": "echo Dependencias listas",
-    "boot": "node index.js"
+    "test:ai": "node tests/ai-routing.test.js && node tests/ai-chain.test.js && node tests/ai-multi.test.js && node tests/ai-knowledge.test.js && node tests/ai-safety.test.js && node tests/command-tester.test.js && node tests/del-command.test.js && node tests/error-watcher.test.js && node tests/ai-improve.test.js && node tests/tiktok-search.test.js && node tests/salya.test.js && node tests/ai-fix33.test.js && node tests/voz.test.js",
+    "test:plus": "node tests/plus.test.js && node tests/subbots-ram.test.js && node tests/session-hardening.test.js && node tests/message-filters.test.js && node tests/premium.test.js && node tests/premium54.test.js && node tests/premiumTokens.test.js && node tests/resolve-phone.test.js && node tests/main-speed.test.js && node tests/menu.test.js && node tests/menuCoverage.test.js && node tests/menu-runtime.test.js && node tests/menuList.test.js && node tests/fruit.test.js && node tests/fruit-runtime.test.js && node tests/slow-bots.test.js && node tests/subbotsEngine87.test.js && node tests/topinactive.test.js && node tests/use-item.test.js && node tests/audioSticker.test.js && node tests/smusicQueue56.test.js && node tests/toimg56.test.js && node tests/albumPhotos.test.js && node tests/stickerAlbum56.test.js && node tests/conflictDigest57.test.js && node tests/toggles59.test.js && node tests/groupMeta60.test.js && node tests/rawText62.test.js && node tests/viewonce62.test.js && node tests/akinator62.test.js && node tests/sessionGuard62.test.js && node tests/optin62.test.js && node tests/play64.test.js && node tests/play65.test.js && node tests/search67.test.js && node tests/vv70.test.js && node tests/ptv70.test.js && node tests/tts71.test.js && node tests/lidDm73.test.js && node tests/hostCredit73.test.js && node tests/dm75.test.js && node tests/menuList76.test.js && node tests/autoTier77.test.js && node tests/autoTier78.test.js && node tests/unified79.test.js && node tests/report79.test.js && node tests/freellm81.test.js && node tests/diskGuard85.test.js && node tests/crashGuard89.test.js && node tests/diskFull89.test.js && node tests/pairing89.test.js"
   },
   "author": {
     "name": "Jinn",
     "phone": "5354185002"
   },
   "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "bot",
+    "baileys",
+    "esdeath",
+    "stickers",
+    "ai"
+  ],
   "dependencies": {
-    "node-cron": "^3.0.3",
+    "@cacheable/node-cache": "^1.4.0",
     "@napi-rs/canvas": "^0.1.68",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
-    "axios": "^1.7.0",
-    "form-data": "^4.0.0",
+    "@napi-rs/image": "^1.9.2",
+    "@whiskeysockets/baileys": "https://codeload.github.com/jinnxd4-wq/baileys-esdeath/tar.gz/868d90056446c12daa2d67c8d78e0124dce20c08",
     "adm-zip": "^0.5.10",
+    "axios": "^1.7.0",
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^12.2.0",
     "cfonts": "^3.3.1",
     "chalk": "^4.1.2",
     "chess.js": "^1.4.0",
-    "dotenv": "^16.4.5",
+    "cookie-parser": "^1.4.7",
+    "ejs": "^3.1.10",
+    "express": "^4.22.3",
+    "express-session": "^1.18.1",
     "ffmpeg-static": "^5.2.0",
+    "form-data": "^4.0.0",
     "got-scraping": "^3.2.15",
+    "node-cron": "^3.0.3",
     "node-fetch": "^3.3.2",
     "node-webpmux": "^3.1.3",
+    "passport": "^0.7.0",
+    "passport-google-oauth20": "^2.0.0",
+    "passport-local": "^1.0.0",
     "pino": "^10.3.1",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "readline-sync": "^1.4.10",
-    "silent-akinator-pro": "^4.0.3",
-    "yt-search": "^2.13.1",
-    "express": "^4.21.2",
-    "ejs": "^3.1.10",
-    "express-session": "^1.18.1",
-    "passport": "^0.7.0",
-    "passport-local": "^1.0.0",
-    "passport-google-oauth20": "^2.0.0",
-    "bcryptjs": "^2.4.3",
-    "cookie-parser": "^1.4.7",
-    "uuid": "^9.0.1"
+    "sharp": "^0.33.5",
+    "undici": "6.21.0",
+    "uuid": "^9.0.1",
+    "yt-search": "^2.13.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.0"
   },
-  "overrides": {
-    "libsignal": "npm:libsignal@^6.0.0"
-  }
+  "esdeathBaileys": "2.6.227"
 }

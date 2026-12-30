@@ -1,5 +1,5 @@
 // ============================================
-//        NIGHTDRIVE-BOT - SISTEMA DE GACHA
+//        ESDEATH-BOT - SISTEMA DE GACHA
 // ============================================
 
 const fs = require("fs");
@@ -15,6 +15,92 @@ const fetch = (...args) => import("node-fetch").then(({ default: f }) => f(...ar
 const rawGachaDataDir = settings.storage.dataDir;
 const GACHA_DATA_DIR = path.isAbsolute(rawGachaDataDir) ? rawGachaDataDir : path.join(__dirname, rawGachaDataDir);
 const GACHA_FILE = path.join(GACHA_DATA_DIR, "gacha.json");
+const anilist = require("./lib/anilistChars");
+anilist.init(GACHA_DATA_DIR);
+
+// ── Envío rápido anti "rate-overlimit" (v2.6.113) ─────────────────────────
+// Sin límites nuestros: se envía al instante y a toda velocidad. El único
+// freno posible es el de WhatsApp ("rate-overlimit" cuando un socket manda
+// muchas imágenes en ráfaga). Contra eso: las imágenes del gacha salen una
+// tras otra sin pausa añadida (la subida en paralelo es lo que dispara el
+// freno), se reducen las imágenes pesadas para que suban más rápido, y si
+// WhatsApp frena igual, se reintenta enseguida (1 s, 2 s, 4 s, 8 s) hasta
+// que salga. En el caso normal no hay ninguna espera extra.
+const _gachaSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function isRateLimitError(e) {
+  return /rate-overlimit|rate limit|too many requests|\b429\b/i.test(String(e?.message || e || ""));
+}
+const _mediaQueues = new WeakMap();
+function _enqueueMedia(sock, fn) {
+  const prev = _mediaQueues.get(sock) || Promise.resolve();
+  const run = prev.then(() => fn());
+  _mediaQueues.set(sock, run.catch(() => {}));
+  return run;
+}
+async function _shrinkImage(buffer) {
+  if (!buffer || buffer.length < 600 * 1024) return buffer;
+  try {
+    const sharp = require("sharp");
+    const out = await sharp(buffer).rotate().resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
+    return out.length < buffer.length ? out : buffer;
+  } catch { return buffer; }
+}
+async function sendGacha(sock, from, content, opts) {
+  const isMedia = Boolean(content && (content.image || content.video || content.sticker || content.document || content.audio));
+  const attempt = async () => {
+    const waits = [1000, 2000, 4000, 8000];
+    let lastErr;
+    for (let i = 0; i <= waits.length; i++) {
+      try {
+        return await sock.sendMessage(from, content, opts);
+      } catch (e) {
+        lastErr = e;
+        if (!isRateLimitError(e) || i === waits.length) throw e;
+        await _gachaSleep(waits[i]);
+      }
+    }
+    throw lastErr;
+  };
+  return isMedia ? _enqueueMedia(sock, attempt) : attempt();
+}
+// Entrega el resultado de un roll: imagen → texto → reembolso total.
+async function deliverRoll(sock, msg, from, { imageBuffer, imageMimetype, text, refund }) {
+  if (imageBuffer && imageBuffer.length > 1000) {
+    try {
+      const fast = await _shrinkImage(imageBuffer);
+      await sendGacha(sock, from, { image: fast, caption: text, mimetype: fast === imageBuffer ? (imageMimetype || "image/jpeg") : "image/jpeg" }, { quoted: msg });
+      return true;
+    } catch (e) {
+      logError("[gacha] imagen del roll no salió, cae a texto:", e);
+    }
+  }
+  try {
+    await sendGacha(sock, from, { text }, { quoted: msg });
+    return true;
+  } catch (e) {
+    logError("[gacha] ni el texto del roll salió:", e);
+  }
+  if (refund) { try { refund(); } catch (e) { logError("[gacha] reembolso del roll:", e); } }
+  try {
+    await sock.sendMessage(from, { text: "⏳ WhatsApp está limitando los envíos de este bot por un momento. Tu roll no se cobró: espera unos segundos y vuelve a intentarlo." }, { quoted: msg });
+  } catch {}
+  return false;
+}
+function makeRollRefund({ economy, sender, from, data, user, cooldownField, charge, freeRoll }) {
+  return () => {
+    try {
+      const ecoData = economy.loadEconomy();
+      const ecoUser = economy.getEcoUser(ecoData, sender, from);
+      ecoUser.wallet = (Number(ecoUser.wallet) || 0) + charge;
+      if (freeRoll) ecoUser.lastFreeRollAt = 0;
+      economy.saveEconomy(ecoData);
+    } catch (e) { logError("[gacha] reembolso coins:", e); }
+    user[cooldownField] = 0;
+    delete data.lastRolls[from];
+    saveGachaNow(data);
+  };
+}
+
 
 // ── Base de datos de personajes (series populares) ──
 const CHARACTERS_DB = [
@@ -213,6 +299,115 @@ const CHARACTERS_DB = [
 const RARITY_RATES = { SSR: 5, SR: 25, R: 70 };
 const RARITY_EMOJI = { SSR: "🌟", SR: "⭐", R: "✨" };
 const ROLL_COST = 500;
+
+// ── Dynamic fallback: fetch random anime character from AniList/Jikan ────────
+// Si el catálogo local no devuelve resultado (o queremos variedad nueva),
+// esta función consulta AniList GraphQL o Jikan REST y devuelve un personaje
+// aleatorio con su imagen, rareza y series. El personaje se clasifica automáticamente
+// como SR o SSR aleatorio para no romper el equilibrio del juego.
+async function fetchRandomAniList() {
+  // Intento 1: AniList GraphQL — buscamos un personaje aleatorio con popularidad
+  try {
+    const anilistQuery = `
+      query {
+        CharacterPage(page: 1, perPage: 50) {
+          characters {
+            id
+            name { full romaji native }
+            rarity # some anilist exports include rarity
+            popularity
+          }
+        }
+      }
+    `;
+    const anilistRes = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ query: anilistQuery }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (anilistRes.ok) {
+      const anilistJson = await anilistRes.json();
+      const chars = anilistJson?.data?.CharacterPage?.characters || [];
+      if (chars.length) {
+        const randomChar = chars[Math.floor(Math.random() * chars.length)];
+        // Clasificar rareza: si AniList tiene rarity usa eso, si no, decidir aleatoriamente
+        let rarity = (randomChar.rarity || Math.random() < 0.15 ? "SSR" : Math.random() < 0.5 ? "SR" : "R");
+        // Ajustar pesos: SSR 5%, SR 25%, R 70% aproximadamente
+        const r = Math.random() * 100;
+        if (r < 5) rarity = "SSR";
+        else if (r < 30) rarity = "SR";
+        else rarity = "R";
+
+        return {
+          id: Date.now() + Math.random(), // ID único temporal
+          name: randomChar.name.full || randomChar.name.romaji || "Personaje AniList",
+          series: "Unknown Series",
+          rarity: rarity,
+          value: rarity === "SSR" ? 5500 : rarity === "SR" ? 2500 : 1000,
+          source: "anilist",
+        };
+      }
+    }
+  } catch (e) {
+    logError("[fetchRandomAniList] AniList error:", e);
+  }
+
+  // Intento 2: Jikan REST — obtener personajes populares recientes
+  try {
+    const jikanUrl = `https://api.jikan.moe/v4/top/characters?limit=50`;
+    const jikanRes = await fetch(jikanUrl, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (jikanRes.ok) {
+      const jikanJson = await jikanRes.json();
+      const chars = jikanJson?.data || [];
+      if (chars.length) {
+        const randomChar = chars[Math.floor(Math.random() * chars.length)];
+        const charName = randomChar?.name || "Unknown";
+        // Determinar rareza basándonos en los datos de Jikan o aleatorio
+        const r = Math.random() * 100;
+        let rarity;
+        if (r < 5) rarity = "SSR";
+        else if (r < 30) rarity = "SR";
+        else rarity = "R";
+
+        return {
+          id: Date.now() + Math.random(),
+          name: charName,
+          series: randomChar?.mal_id ? "MAL Entry" : "Unknown Series",
+          rarity: rarity,
+          value: rarity === "SSR" ? 5500 : rarity === "SR" ? 2500 : 1000,
+          source: "jikan",
+        };
+      }
+    }
+  } catch (e) {
+    logError("[fetchRandomAniList] Jikan error:", e);
+  }
+
+  // Fallback: generar un personaje "fantasma" con nombre/series aleatorios
+  // para que el roll nunca se rompa completamente.
+  const fakeNames = ["Estrella", "Lumin", "Veil", "Sombra", "Nocturne", "Astra", "Nebula", "Sol"];
+  const fakeSeries = ["Anime Unknown", "Serie Misteriosa", "Dimensions Ocultas", "Regnum Fantasy"];
+  const name = fakeNames[Math.floor(Math.random() * fakeNames.length)];
+  const series = fakeSeries[Math.floor(Math.random() * fakeSeries.length)];
+  const r = Math.random() * 100;
+  let rarity;
+  if (r < 5) rarity = "SSR";
+  else if (r < 30) rarity = "SR";
+  else rarity = "R";
+
+  return {
+    id: Date.now() + Math.random(),
+    name: name,
+    series: series,
+    rarity: rarity,
+    value: rarity === "SSR" ? 5500 : rarity === "SR" ? 2500 : 1000,
+    source: "fallback",
+  };
+}
 const ROLL_COOLDOWN_MS = 3 * 60 * 1000; // 3 minutos entre rolls, por usuario (separado por comando: !rw, !waifu y !neko tienen cada uno el suyo)
 
 // ── Economía del claim (para que reclamar tenga sentido) ─────────────────────
@@ -365,11 +560,19 @@ function loadGacha() {
   return _gachaCache;
 }
 
+// RENDIMIENTO: escrituras agrupadas (máx. 1 cada 2 s) en vez de una por cambio.
+let _gachaSaver = null;
 function saveGacha(data) {
   _gachaCache = data;
-  _gachaWriteQueue = _gachaWriteQueue
-    .then(() => fs.promises.writeFile(GACHA_FILE, JSON.stringify(data, null, 2)))
-    .catch((e) => logError("Error guardando gacha:", e));
+  if (!_gachaSaver) _gachaSaver = require("./lib/debouncedSave").createDebouncedSaver(GACHA_FILE, { label: "gacha.json" });
+  _gachaSaver.schedule(data);
+}
+// v2.6.117 · Guardado inmediato para operaciones de dinero (reembolsos):
+// sin esto, un reinicio duro dentro de la ventana de debounce (2 s)
+// revivía el roll ya reembolsado desde el archivo.
+function saveGachaNow(data) {
+  saveGacha(data);
+  try { _gachaSaver.flushSync(); } catch (_) {}
 }
 
 function getUser(data, userId, groupId) {
@@ -389,6 +592,24 @@ function getUser(data, userId, groupId) {
   return data.users[key];
 }
 
+// Garantía: tras PITY_ROLLS - 1 tiradas seguidas en R, la siguiente es SR o mejor.
+const PITY_ROLLS = 15;
+function rollFromRarity(pool) {
+  const rare = pool.filter((c) => c.rarity !== "R");
+  const list = rare.length ? rare : CHARACTERS_DB.filter((c) => c.rarity !== "R");
+  return list[Math.floor(Math.random() * list.length)];
+}
+function withPity(user, char, rollRare) {
+  const result = char.rarity === "R" && (user.pity || 0) >= PITY_ROLLS - 1 ? rollRare() : char;
+  user.pity = result.rarity === "R" ? (user.pity || 0) + 1 : 0;
+  return result;
+}
+function rollExtraLines(data, user, char) {
+  const owners = Object.values(data.users || {}).filter((u) => (u.harem || []).some((h) => h.id === char.id)).length;
+  return (owners ? `☆ Lo tienen ⋆ ${owners}` : "☆ ¡Nadie lo tiene todavía!") +
+    `\n☆ SR+ garantizado en ⋆ ${PITY_ROLLS - (user.pity || 0)} tiradas`;
+}
+
 function rollCharacter() {
   const rand = Math.random() * 100;
   let rarity;
@@ -401,22 +622,31 @@ function rollCharacter() {
 
 // Igual que rollCharacter() pero sobre un pool arbitrario (usado por
 // !waifu/!neko con sus pools filtrados). Si el pool no tiene ningún
-// personaje de la rareza sorteada (ej. NEKO_CHARACTERS_DB sin SSR
-// suficientes), cae a elegir de todo el pool para no romper el roll.
-function rollFromPool(pool) {
+// personaje de la rareza sorteada, cae a elegir de todo el pool para no
+// romper el roll. Opcionalmente, si filtered sigue vacío, usa
+// fetchRandomAniList como respaldo dinámico.
+function rollFromPool(pool, useAniListFallback = false) {
   const rand = Math.random() * 100;
   let rarity;
   if (rand < RARITY_RATES.SSR) rarity = "SSR";
   else if (rand < RARITY_RATES.SSR + RARITY_RATES.SR) rarity = "SR";
   else rarity = "R";
   let filtered = pool.filter(c => c.rarity === rarity);
-  if (!filtered.length) filtered = pool;
+  if (!filtered.length) {
+    if (useAniListFallback) {
+      // Usar fetchRandomAniList como respaldo cuando el pool no tiene
+      // personajes de la rareza sorteada (por ejemplo, pools temáticos
+      // muy pequeños o recién cargados).
+      return fetchRandomAniList();
+    }
+    filtered = pool;
+  }
   return filtered[Math.floor(Math.random() * filtered.length)];
 }
 
 // Todos los personajes (general + neko): usado por búsquedas, series y votos.
 function allCharacters() {
-  return [...CHARACTERS_DB, ...NEKO_CHARACTERS_DB];
+  return [...CHARACTERS_DB, ...NEKO_CHARACTERS_DB, ...anilist.all()];
 }
 
 function findChar(name) {
@@ -522,6 +752,7 @@ async function cmdSetRw(sock, msg, from, args) {
     return sock.sendMessage(from, { text }, { quoted: msg });
   }
 
+  if (!findChar(query)) await anilist.search(query);
   const matches = findCharMatches(query, 8);
   if (!matches.length) {
     return sock.sendMessage(from, {
@@ -568,6 +799,7 @@ async function cmdSearchRw(sock, msg, from, args) {
   if (!query) {
     return sock.sendMessage(from, { text: "❌ Uso: `!searchrw <nombre o serie>`" }, { quoted: msg });
   }
+  await anilist.search(query);
   const results = searchChars(query, 15);
   if (!results.length) {
     return sock.sendMessage(from, { text: `🔍 Sin resultados para *${query}*.` }, { quoted: msg });
@@ -695,33 +927,35 @@ async function fetchCharImageFromDuckDuckGo(charName, series) {
 // Función dedicada y aislada: solo la usa fetchCharImageFromPinterest / !rw.
 // Si algo cambia acá (formato de respuesta, límites, etc.) NO afecta a !waifu.
 async function pinterestSearchForChar(query) {
-  // 1) Alyacore (estable)
+  const hd = (list) =>
+    (Array.isArray(list) ? list : [])
+      .map((it) => (typeof it === "string" ? it : it?.hd || it?.image || it?.url || it?.thumbnail))
+      .filter((u) => typeof u === "string" && /^https?:\/\/i\.pinimg\.com\//i.test(u))
+      // miniaturas (236x, 474x…) → versión de 736px
+      .map((u) => u.replace(/\/(60x60|75x75_RS|136x136|170x|236x|474x|564x)\//, "/736x/"));
+  const must = (urls) => {
+    if (!urls.length) throw new Error("sin resultados de Pinterest");
+    return urls;
+  };
+
+  const viaApi = async () => must(hd(await esdeath.pinterestSearch(query)));
+  const viaAlyacore = async () => {
+    const aly = require("./lib/alyacoreDl");
+    const key = aly.getAlyacoreKeys()[0];
+    if (!key) throw new Error("sin key");
+    const res = await fetch(
+      `${aly.API_BASE}/search/pinterest?query=${encodeURIComponent(query)}&key=${encodeURIComponent(key)}`,
+      { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(8000) }
+    );
+    const json = await res.json();
+    return must(hd(json?.data || json?.result || json?.results || json));
+  };
+
+  // Las dos fuentes en paralelo: gana la primera con resultados
   try {
-    const key = process.env.ALYACORE_KEY || (require("./settings").apis && require("./settings").apis.alyacore) || "";
-    if (key) {
-      const url = `https://api.alyacore.xyz/search/pinterest?query=${encodeURIComponent(query)}&key=${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const list = json?.data || json?.result || json?.results || (Array.isArray(json) ? json : []);
-        const urls = (Array.isArray(list) ? list : [])
-          .map((item) => item?.image || item?.url || item?.hd || item?.thumbnail || item)
-          .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u));
-        if (urls.length) return urls;
-      }
-    }
+    return await Promise.any([viaApi(), viaAlyacore()]);
   } catch (e) {
-    // ruido suave
-  }
-  // 2) esdeath-api (si está bien configurada)
-  try {
-    const items = await esdeath.pinterestSearch(query);
-    return (items || []).map((item) => item?.image || item?.hd || item?.image_small || item?.url || null).filter(Boolean);
-  } catch (error) {
-    // No spamear log: esdeath pinterest suele estar caído en el tunnel
+    console.warn("[pinterest] sin imágenes:", (e.errors || [e]).map((x) => x.message).join(" | "));
     return [];
   }
 }
@@ -948,6 +1182,10 @@ async function downloadImage(url) {
 //  2) Si fallan, respaldos temáticos en paralelo (waifu.pics, nekos.best…)
 //  3) Descarga validada (mín. 8KB) para evitar thumbs de mala calidad
 async function resolveRollImage(label, char, fallbackGetters = []) {
+  if (char.image) {
+    const own = await downloadImage(char.image); // retrato oficial de AniList
+    if (own) return own;
+  }
   // Fase 1: Pinterest primero (mejor fanart), luego APIs de ficha en paralelo
   const pinFirst = await raceImageUrl(
     [() => fetchCharImageFromPinterest(char.name, char.series)],
@@ -1166,7 +1404,8 @@ async function cmdRollWaifu(sock, msg, sender, from, economy) {
 
   // Si el owner forzó un personaje en este chat, se usa y se consume
   const forced = consumeForcedRoll(from);
-  const char = forced || pickWithLuck(sock, rollCharacter);
+  const base = withPity(user, pickWithLuck(sock, rollCharacter), () => rollFromRarity(CHARACTERS_DB));
+  const char = forced || (await anilist.pick("any", base.rarity)) || base;
   const rarityEmoji = RARITY_EMOJI[char.rarity];
   data.lastRolls[from] = { char, time: Date.now() };
   saveGacha(data);
@@ -1194,16 +1433,16 @@ async function cmdRollWaifu(sock, msg, sender, from, economy) {
     `☆ Nombre ⋆ ${char.name}\n` +
     `☆ Serie ⋆ ${char.series}\n` +
     `☆ Rareza ⋆ ${char.rarity}\n` +
-    `☆ Valor ⋆ ${char.value} coins\n\n` +
+    `☆ Valor ⋆ ${char.value} coins\n` +
+    `${rollExtraLines(data, user, char)}\n\n` +
     `🎁 *!claim* → +${bonus} coins (nuevo) o ~${dupRate}% si ya lo tienes\n` +
     (freeRoll ? `🎟️ *¡Roll gratis diario premium!* 🔥\n` : "") +
     `_✎ Primer claim del chat en ${Math.round(getClaimWindowMs(sock) / 60000)} min · Costo roll: ${freeRoll ? "gratis" : rollCost}${prem ? " 🔥" : ""}_`;
 
-  if (imageBuffer && imageBuffer.length > 1000) {
-    await sock.sendMessage(from, { image: imageBuffer, caption: text, mimetype: imageMimetype }, { quoted: msg });
-  } else {
-    await sock.sendMessage(from, { text }, { quoted: msg });
-  }
+  await deliverRoll(sock, msg, from, {
+    imageBuffer, imageMimetype, text,
+    refund: makeRollRefund({ economy, sender, from, data, user, cooldownField: "lastRollAt", charge: rollCharge, freeRoll }),
+  });
 }
 
 // ── !waifu / !neko integrados al sistema de gacha (mismo motor que !rw) ─────
@@ -1214,7 +1453,7 @@ async function cmdRollWaifu(sock, msg, sender, from, economy) {
 // dos en cooldown también. El personaje sorteado se sigue guardando en
 // data.lastRolls[from] igual que antes, así que !claim no cambia.
 // Premium: cooldown de 1 min y costo reducido (ver PREMIUM_ROLL).
-async function rollThemedCharacter(sock, msg, sender, from, economy, { pool, label, pinterestFallback, cooldownField, cmdLabel }) {
+async function rollThemedCharacter(sock, msg, sender, from, economy, { pool, label, pinterestFallback, cooldownField, cmdLabel, kind, useAniListFallback = false }) {
   const data = loadGacha();
   const user = getUser(data, sender, from);
   const rollCd = getRollCooldownMs(sock);
@@ -1249,7 +1488,8 @@ async function rollThemedCharacter(sock, msg, sender, from, economy, { pool, lab
 
   // Forzado del owner principal (mismo que !rw): se consume al usarse
   const forced = consumeForcedRoll(from);
-  const char = forced || pickWithLuck(sock, () => rollFromPool(pool));
+  const base = withPity(user, pickWithLuck(sock, () => rollFromPool(pool, useAniListFallback)), () => rollFromRarity(pool));
+  const char = forced || (await anilist.pick(kind, base.rarity)) || base;
   const rarityEmoji = RARITY_EMOJI[char.rarity];
   data.lastRolls[from] = { char, time: Date.now() };
   saveGacha(data);
@@ -1275,16 +1515,16 @@ async function rollThemedCharacter(sock, msg, sender, from, economy, { pool, lab
     `☆ Nombre ⋆ ${char.name}\n` +
     `☆ Serie ⋆ ${char.series}\n` +
     `☆ Rareza ⋆ ${char.rarity}\n` +
-    `☆ Valor ⋆ ${char.value} coins\n\n` +
+    `☆ Valor ⋆ ${char.value} coins\n` +
+    `${rollExtraLines(data, user, char)}\n\n` +
     `🎁 *!claim* → +${bonus} coins (nuevo) o ~${dupRate}% si ya lo tienes\n` +
     (freeRoll ? `🎟️ *¡Roll gratis diario premium!* 🔥\n` : "") +
     `_✎ Primer claim del chat en ${Math.round(getClaimWindowMs(sock) / 60000)} min · Costo roll: ${freeRoll ? "gratis" : rollCost}${prem ? " 🔥" : ""}_`;
 
-  if (imageBuffer && imageBuffer.length > 1000) {
-    await sock.sendMessage(from, { image: imageBuffer, caption: text, mimetype: imageMimetype }, { quoted: msg });
-  } else {
-    await sock.sendMessage(from, { text }, { quoted: msg });
-  }
+  await deliverRoll(sock, msg, from, {
+    imageBuffer, imageMimetype, text,
+    refund: makeRollRefund({ economy, sender, from, data, user, cooldownField, charge: rollCharge, freeRoll }),
+  });
 }
 
 async function cmdRollWaifuCharacter(sock, msg, sender, from, economy) {
@@ -1295,6 +1535,8 @@ async function cmdRollWaifuCharacter(sock, msg, sender, from, economy) {
     pinterestFallback: fetchRandomWaifuFromPinterest,
     cooldownField: "lastWaifuRollAt",
     cmdLabel: "!waifu",
+    kind: "waifu",
+    useAniListFallback: false,
   });
 }
 
@@ -1305,7 +1547,89 @@ async function cmdRollNekoCharacter(sock, msg, sender, from, economy) {
     pinterestFallback: fetchRandomNekoFromPinterest,
     cooldownField: "lastNekoRollAt",
     cmdLabel: "!neko",
+    kind: "neko",
+    useAniListFallback: false,
   });
+}
+
+
+// v2.6.100 · Claim de multi-roll: todos, por número o por nombre.
+// Cada personaje: nuevo → harem + bonus; duplicado → coins.
+async function claimMulti(sock, msg, sender, from, args, economy, data, lastRoll) {
+  const list = lastRoll.chars.slice();
+  const tag = `@${sender.split("@")[0]}`;
+  let targets = list;
+  let single = false;
+  if (args.length) {
+    const q = args.join(" ").trim().toLowerCase();
+    const num = Number(q);
+    if (Number.isInteger(num) && num >= 1 && num <= list.length) {
+      targets = [list[num - 1]];
+      single = true;
+    } else {
+      const hit = list.find((c) => c.name.toLowerCase() === q)
+        || list.find((c) => c.name.toLowerCase().includes(q) || q.includes(c.name.toLowerCase()));
+      if (!hit) {
+        const names = list.map((c, i) => `${i + 1}. ${c.name}`).join("\n");
+        await sock.sendMessage(from, {
+          text: `❌ "${args.join(" ")}" no está en el roll. Disponibles:\n${names}\nUsa *!claim* (todos) o *!claim <número>*`,
+        }, { quoted: msg });
+        return;
+      }
+      targets = [hit];
+      single = true;
+    }
+  }
+
+  const user = getUser(data, sender, from);
+  const lines = [];
+  let coins = 0;
+  for (const char of targets) {
+    const em = RARITY_EMOJI[char.rarity] || "✨";
+    if (user.harem.find((h) => h.id === char.id)) {
+      const rate = duplicateRateFor(char, sock);
+      const refund = Math.max(25, Math.floor((Number(char.value) || 500) * rate));
+      coins += refund;
+      user.duplicateClaims = (user.duplicateClaims || 0) + 1;
+      lines.push(`♻️ ${em} *${char.name}* (duplicado) → +${refund} coins`);
+    } else {
+      user.harem.push({ ...char, claimedAt: Date.now() });
+      user.totalClaims = (user.totalClaims || 0) + 1;
+      const bonus = claimBonusFor(char, sock);
+      coins += bonus;
+      lines.push(`🎉 ${em} *${char.name}* (${char.rarity}) → +${bonus} coins`);
+    }
+  }
+  const claimedIds = new Set(targets.map((c) => c.id));
+  const rest = list.filter((c) => !claimedIds.has(c.id));
+  if (rest.length) {
+    data.lastRolls[from] = { char: rest[0], chars: rest, multi: true, time: lastRoll.time };
+  } else {
+    delete data.lastRolls[from];
+  }
+  saveGacha(data);
+
+  if (coins && economy && typeof economy.loadEconomy === "function") {
+    try {
+      const ecoData = economy.loadEconomy();
+      const ecoUser = economy.getEcoUser(ecoData, sender, from);
+      ecoUser.wallet = (Number(ecoUser.wallet) || 0) + coins;
+      economy.saveEconomy(ecoData);
+    } catch (e) {
+      logError("claim multi coins", e);
+    }
+  }
+
+  const haremValue = user.harem.reduce((s, h) => s + (Number(h.value) || 0), 0);
+  let text = single
+    ? `${lines[0]}\n`
+    : `🎁 *¡${tag} reclamó ${targets.length} personajes del multi-roll!*\n\n${lines.join("\n")}\n`;
+  text += `\n💰 Total: *+${coins} coins*\n📚 Harem: *${user.harem.length}* chars · Valor: *${haremValue}* coins`;
+  if (rest.length) {
+    const names = rest.map((c, i) => `${i + 1}. ${RARITY_EMOJI[c.rarity] || "•"} ${c.name}`).join("\n");
+    text += `\n\n⏳ Quedan por reclamar:\n${names}\n_!claim los reclama todos · !claim <número> uno solo_`;
+  }
+  await sock.sendMessage(from, { text, mentions: [sender] }, { quoted: msg });
 }
 
 async function cmdClaim(sock, msg, sender, from, args, economy) {
@@ -1317,6 +1641,13 @@ async function cmdClaim(sock, msg, sender, from, args, economy) {
       text: `❌ No hay personaje disponible para reclamar (o ya expiró).\nUsa *!rw*, *!waifu* o *!neko* primero.`,
     }, { quoted: msg });
     return;
+  }
+
+  // v2.6.100 · Multi-roll: !claim reclama todos; !claim <n> el de
+  // la lista; !claim <nombre> por nombre. Los no reclamados quedan
+  // disponibles hasta que expire la ventana.
+  if (Array.isArray(lastRoll.chars) && lastRoll.chars.length) {
+    return claimMulti(sock, msg, sender, from, args, economy, data, lastRoll);
   }
 
   const char = lastRoll.char;
@@ -1451,6 +1782,7 @@ async function cmdCharInfo(sock, msg, from, args) {
     await sock.sendMessage(from, { text: `Usa: *!charinfo <nombre>*` });
     return;
   }
+  if (!findChar(name)) await anilist.search(name);
   const char = findChar(name);
   if (!char) {
     await sock.sendMessage(from, { text: `❌ No encontré el personaje *"${name}"* en la base de datos.` });
@@ -1463,7 +1795,7 @@ async function cmdCharInfo(sock, msg, from, args) {
 
   let imageBuffer = null;
   try {
-    const imgUrl = await fetchCharImage(char.name, char.series);
+    const imgUrl = char.image || await fetchCharImage(char.name, char.series);
     if (imgUrl) {
       const imgRes = await fetch(imgUrl, { headers: { "User-Agent": "Mozilla/5.0" } });
       if (imgRes.ok) imageBuffer = Buffer.from(await imgRes.arrayBuffer());
@@ -1479,9 +1811,14 @@ async function cmdCharInfo(sock, msg, from, args) {
     `👍 *Votos:* ${totalVotes}`;
 
   if (imageBuffer && imageBuffer.length > 1000) {
-    await sock.sendMessage(from, { image: imageBuffer, caption: text, mimetype: "image/jpeg" }, { quoted: msg });
+    try {
+      await sendGacha(sock, from, { image: imageBuffer, caption: text, mimetype: "image/jpeg" }, { quoted: msg });
+    } catch (e) {
+      logError("[charinfo] imagen no salió, cae a texto:", e);
+      await sendGacha(sock, from, { text }, { quoted: msg });
+    }
   } else {
-    await sock.sendMessage(from, { text }, { quoted: msg });
+    await sendGacha(sock, from, { text }, { quoted: msg });
   }
 }
 
@@ -1920,13 +2257,14 @@ async function cmdCharImage(sock, msg, from, args) {
     await sock.sendMessage(from, { text: `Usa: *!cimage <nombre del personaje>*` });
     return;
   }
+  if (!findChar(name)) await anilist.search(name);
   const char = findChar(name);
   if (!char) {
     await sock.sendMessage(from, { text: `❌ No encontré *${name}* en la base de datos.` });
     return;
   }
   try {
-    const imgUrl = await fetchCharImage(char.name, char.series);
+    const imgUrl = char.image || await fetchCharImage(char.name, char.series);
     if (!imgUrl) throw new Error("Sin imagen");
     const imgRes = await fetch(imgUrl, { headers: { "User-Agent": "Mozilla/5.0" } });
     if (!imgRes.ok) throw new Error("Fetch fallido");
@@ -2297,7 +2635,8 @@ async function cmdMultiRoll(sock, msg, sender, from, economy, count) {
 
   const results = [];
   for (let i = 0; i < n; i++) {
-    results.push(pickWithLuck(sock, rollCharacter));
+    const base = withPity(user, pickWithLuck(sock, rollCharacter), () => rollFromRarity(CHARACTERS_DB));
+    results.push((await anilist.pick("any", base.rarity)) || base);
   }
   const RRANK = { R: 1, SR: 2, SSR: 3 };
   results.sort((a, b) => {
@@ -2306,7 +2645,9 @@ async function cmdMultiRoll(sock, msg, sender, from, economy, count) {
     return (b.value || 0) - (a.value || 0);
   });
   const best = results[0];
-  data.lastRolls[from] = { char: best, time: Date.now() };
+  // v2.6.100 · El multi-roll deja TODOS los personajes reclamables
+  // (antes solo el mejor y los otros 9 se perdían).
+  data.lastRolls[from] = { char: best, chars: results, multi: true, time: Date.now() };
   saveGacha(data);
 
   const lines = results.map((c, i) => {
@@ -2317,11 +2658,19 @@ async function cmdMultiRoll(sock, msg, sender, from, economy, count) {
     `🎰 *Multi-roll x${n}* 🔥\n` +
     `Costo: *${totalCost} coins* (−15% lote)\n\n` +
     lines.join("\n") +
-    `\n\n⭐ *Mejor resultado listo para !claim:*\n` +
-    `${RARITY_EMOJI[best.rarity]} *${best.name}* · ${best.rarity} · ${best.series}\n` +
+    `\n\n⭐ *Mejor resultado:* ${RARITY_EMOJI[best.rarity]} *${best.name}* · ${best.rarity} · ${best.series}\n` +
+    `🎁 *!claim* reclama TODOS · *!claim 3* reclama el n.º 3 · *!claim <nombre>* por nombre\n` +
     `_Ventana de claim: ${Math.round(getClaimWindowMs(sock) / 60000)} min_`;
 
-  await sock.sendMessage(from, { text }, { quoted: msg });
+  try {
+    await sendGacha(sock, from, { text }, { quoted: msg });
+  } catch (e) {
+    logError("[multiroll] resultado no salió, reembolso:", e);
+    makeRollRefund({ economy, sender, from, data, user, cooldownField: "lastRollAt", charge: totalCost, freeRoll: false })();
+    try {
+      await sock.sendMessage(from, { text: "⏳ WhatsApp está limitando los envíos de este bot por un momento. Tu multi-roll no se cobró: espera unos segundos y vuelve a intentarlo." }, { quoted: msg });
+    } catch {}
+  }
 }
 
 module.exports = {

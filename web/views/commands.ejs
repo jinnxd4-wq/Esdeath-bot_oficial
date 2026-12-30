@@ -1,0 +1,74 @@
+<%- include('partials/head') %>
+<% const nAlias = (typeof aliasTotal !== 'undefined' && Number(aliasTotal)) || 0; %>
+
+<header class="page-head">
+  <span class="eyebrow">Arsenal completo</span>
+  <h1>Comandos de <span class="grad">Esdeath</span></h1>
+  <p>Busca, filtra y toca <strong>Copiar</strong> para pegarlo en WhatsApp. Prefijo: <code><%= prefix %></code></p>
+  <div class="kpis">
+    <span class="kpi"><b><%= total %></b> comandos</span>
+    <% if (nAlias > total) { %><span class="kpi"><b><%= nAlias %></b> con alias</span><% } %>
+    <span class="kpi gold"><b><%= categories.length %></b> categorías</span>
+  </div>
+</header>
+
+<div class="cmd-tools">
+  <div class="search">
+    <label for="cmd-search" class="sr-only">Buscar un comando</label>
+    <svg aria-hidden="true"><use href="#i-search"/></svg>
+    <input id="cmd-search" type="search" placeholder="Buscar: sticker, banear, descargar…" autocomplete="off" enterkeyhint="search" />
+    <kbd aria-hidden="true">/</kbd>
+  </div>
+  <div class="chips" role="group" aria-label="Filtrar por categoría">
+    <button type="button" class="chip" data-cat="" aria-pressed="true">Todas</button>
+    <% categories.forEach(function (c) { %>
+      <button type="button" class="chip" data-cat="<%= c.id %>" aria-pressed="false"><%= c.emoji %> <%= c.title %></button>
+    <% }) %>
+  </div>
+  <p class="meta cmd-count" id="cmd-count" aria-live="polite"><%= total %> comandos</p>
+</div>
+
+<div class="legend" aria-label="Leyenda">
+  <span class="badge badge-owner">♛ Solo Jinn</span>
+  <span class="badge badge-admin">Admin</span>
+  <span class="badge badge-premium">♛ Premium</span>
+  <span class="badge badge-group">Grupo</span>
+</div>
+<div style="height:.9rem"></div>
+
+<% categories.forEach(function (c) { %>
+  <details class="cat" id="<%= c.id %>" data-cat="<%= c.id %>" open>
+    <summary>
+      <span class="emo" aria-hidden="true"><%= c.emoji %></span>
+      <span class="t"><%= c.title %></span>
+      <span class="count"><%= c.commands.length %></span>
+    </summary>
+    <div class="cmds">
+      <% c.commands.forEach(function (cmd) { %>
+        <div class="cmd">
+          <div>
+            <span class="name"><%= prefix %><%= cmd.name %></span>
+            <% if (cmd.owner || cmd.premium || cmd.admin || cmd.group) { %>
+              <span class="badges">
+                <% if (cmd.owner) { %><span class="badge badge-owner">♛ Solo Jinn</span><% } %>
+                <% if (cmd.premium) { %><span class="badge badge-premium">♛ Premium</span><% } %>
+                <% if (cmd.admin) { %><span class="badge badge-admin">Admin</span><% } %>
+                <% if (cmd.group) { %><span class="badge badge-group">Grupo</span><% } %>
+              </span>
+            <% } %>
+            <% if (cmd.aliases && cmd.aliases.length) { %><div class="alias"><%= cmd.aliases.map(function (a) { return prefix + a; }).join('  ·  ') %></div><% } %>
+            <% if (cmd.usage) { %><div class="usage"><%= cmd.usage %></div><% } %>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm copy" data-copy="<%= prefix %><%= cmd.name %>">Copiar</button>
+          <% if (cmd.desc) { %><div class="desc"><%= cmd.desc %></div><% } %>
+        </div>
+      <% }) %>
+    </div>
+  </details>
+<% }) %>
+
+<p class="noresults" id="cmd-empty" hidden>No encontré ningún comando con esa búsqueda. 🧊<br /><span class="meta">Prueba con otra palabra o pídeselo a la IA con <code><%= prefix %>ia</code>.</span></p>
+
+<a href="#main" class="to-top" id="to-top" aria-label="Volver arriba"><svg aria-hidden="true"><use href="#i-up"/></svg></a>
+
+<%- include('partials/foot') %>

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050a14">
+  <meta name="description" content="Lista completa de comandos del bot Esdeath para WhatsApp: stickers, descargas, RPG, economía, IA y más.">
+  <title>Comandos · Esdeath</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231971c2'/><text x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' fill='white' text-anchor='middle'>E</text></svg>">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/pages.css">
+</head>
+<body>
+  <div class="snow-layer">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+
+  <div class="app-shell">
+    <div class="app-main page cmd-page">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Comandos</h1>
+          <p class="page-subtitle">Lista pública · <span id="cmdCount">—</span> comandos · <span id="cmdCatCount">—</span> categorías</p>
+        </div>
+        <div class="flex gap-2">
+          <a href="dashboard.html" class="btn btn-secondary btn-sm"><span data-icon="dashboard"></span> Panel</a>
+          <button class="btn btn-ghost btn-sm" data-theme-toggle aria-label="Cambiar tema"><span data-theme-icon></span></button>
+        </div>
+      </div>
+
+      <!-- Buscador -->
+      <div class="cmd-toolbar">
+        <div class="search-input" style="max-width: 100%; flex: 1">
+          <span data-icon="search"></span>
+          <input type="search" id="cmdSearch" placeholder="Busca por nombre o descripción (ej: sticker, pokemon, play)…" autocomplete="off">
+        </div>
+        <div class="chip" id="cmdCountChip"><span data-icon="commands"></span> <span id="cmdShown">—</span> resultados</div>
+        <div class="chip hidden" id="dataSource" title="Fuente de los datos">Datos de demostración</div>
+      </div>
+
+      <!-- Categorías -->
+      <div class="cmd-cats" id="cmdCats"></div>
+
+      <!-- Lista -->
+      <div class="cmd-list" id="cmdList"></div>
+
+      <div class="divider"></div>
+
+      <div class="card-glass" style="text-align: center">
+        <div class="card-title" style="margin-bottom: var(--sp-2)">¿No encuentras un comando?</div>
+        <p class="text-sm muted">
+          Algunos comandos son privados (NSFW) y no se muestran aquí. Los de
+          owner aparecen marcados como "Solo Jinn".
+          Usa <code class="text-mono" style="color: var(--ice-3)">!menu</code> en WhatsApp para ver la lista completa
+          con los comandos a los que tienes acceso.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <button class="fab-top" id="fabTop" data-icon="arrow_up" aria-label="Volver arriba"></button>
+
+  <script src="js/mock-data.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/comandos.js"></script>
+</body>
+</html>

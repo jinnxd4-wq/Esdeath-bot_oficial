@@ -1,0 +1,117 @@
+<%- include('partials/head') %>
+
+<%
+  const evLabel = { login: '🔑 Inicio de sesión', 'login-google': '🔑 Inicio con Google', register: '✨ Cuenta creada', password: '🔒 Contraseña cambiada',
+    pair: '🔗 Código de vinculación pedido', unlink: '🗑 Sub-bot desvinculado', 'close-sessions': '🚪 Sesiones cerradas' };
+%>
+
+<header class="page-head">
+  <span class="eyebrow">Ajustes</span>
+  <h1>Tu cuenta</h1>
+  <p>Datos y seguridad de tu cuenta en el panel Esdeath.</p>
+</header>
+
+<section class="card">
+  <h2>Datos</h2>
+
+  <div class="info-grid">
+    <div><span class="label">Nombre</span><strong><%= user.name || '—' %></strong></div>
+    <div><span class="label">Correo</span><strong><%= user.email || '—' %></strong></div>
+    <div><span class="label">Plan</span><strong style="color:<%= premium ? 'var(--gold2)' : 'var(--ice)' %>"><%= premium ? '♛ Premium' : 'Normal' %></strong></div>
+    <div><span class="label">Sub-bots activos</span><strong><%= subbots %></strong></div>
+    <div><span class="label">Alta</span><strong><%- timeTag(user.created_at) %></strong></div>
+    <div><span class="label">Último acceso</span><strong><%- timeTag(user.last_login) %></strong></div>
+  </div>
+  <p class="meta" style="margin-top:1rem">Para activar o cambiar el plan premium contacta al owner del bot.</p>
+
+  <h2 style="margin-top:1.6rem">Nombre</h2>
+  <form class="form row" method="post" action="/account/name" style="align-items:flex-end">
+    <%- include('partials/csrf') %>
+    <div class="grow">
+      <label for="name">Cómo te llamamos</label>
+      <input id="name" name="name" type="text" maxlength="40" value="<%= user.name || '' %>" autocomplete="nickname" />
+    </div>
+    <button class="btn btn-ghost" type="submit">Guardar</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>🔒 Contraseña</h2>
+  <% if (!user.hasPassword) { %>
+    <div class="alert alert-info">Tu cuenta entra con Google. Puedes crear también una contraseña para entrar con correo.</div>
+  <% } %>
+  <form class="form" method="post" action="/account/password" autocomplete="on">
+    <%- include('partials/csrf') %>
+    <% if (user.hasPassword) { %>
+      <div>
+        <label for="current">Contraseña actual</label>
+        <div class="field-pw">
+          <input id="current" name="current" type="password" required autocomplete="current-password" />
+          <button class="pw-toggle" type="button" data-pw-toggle="current" aria-label="Mostrar contraseña">👁</button>
+        </div>
+      </div>
+    <% } %>
+    <div>
+      <label for="password">Nueva contraseña (mín. 8)</label>
+      <div class="field-pw">
+        <input id="password" name="password" type="password" required minlength="8" maxlength="72" autocomplete="new-password" data-strength="pwa" />
+        <button class="pw-toggle" type="button" data-pw-toggle="password" aria-label="Mostrar contraseña">👁</button>
+      </div>
+      <div class="meter" id="pwa"><i></i></div>
+      <div class="meter-label" id="pwa-label" aria-live="polite"></div>
+    </div>
+    <div>
+      <label for="password2">Repetir nueva contraseña</label>
+      <div class="field-pw">
+        <input id="password2" name="password2" type="password" required minlength="8" maxlength="72" autocomplete="new-password" />
+        <button class="pw-toggle" type="button" data-pw-toggle="password2" aria-label="Mostrar contraseña">👁</button>
+      </div>
+    </div>
+    <button class="btn btn-primary" type="submit"><%= user.hasPassword ? 'Cambiar contraseña' : 'Crear contraseña' %></button>
+    <p class="meta">Al cambiarla se cierran tus sesiones en otros dispositivos.</p>
+  </form>
+</section>
+
+<section class="card">
+  <h2>📱 Sesiones y actividad</h2>
+  <div class="row between">
+    <p>Sesiones abiertas: <strong><%= sessions %></strong></p>
+    <form method="post" action="/account/sessions/close-others" data-confirm="Se cerrará tu sesión en todos los demás dispositivos." data-confirm-title="¿Cerrar otras sesiones?" data-confirm-ok="Cerrar">
+      <%- include('partials/csrf') %>
+      <button class="btn btn-ghost btn-sm" type="submit">Cerrar las demás sesiones</button>
+    </form>
+  </div>
+  <% if (events.length) { %>
+    <h3 style="margin:1rem 0 .5rem">Actividad reciente</h3>
+    <div class="list">
+      <% events.slice(0, 10).forEach(function (e) { %>
+        <div class="item">
+          <span><%= evLabel[e.type] || e.type %></span>
+          <span class="meta"><%- timeTag(e.at) %><% if (e.ip) { %> · <%= e.ip %><% } %></span>
+        </div>
+      <% }) %>
+    </div>
+    <p class="meta" style="margin-top:.6rem">Si ves algo que no reconoces, cambia tu contraseña.</p>
+  <% } %>
+</section>
+
+<section class="card danger-zone">
+  <h2>⚠️ Zona peligrosa</h2>
+  <p class="subtitle">Eliminar tu cuenta desvincula todos tus sub-bots y borra tus datos del panel. No se puede deshacer.</p>
+  <form class="form" method="post" action="/account/delete" data-confirm="Se borrará tu cuenta y se desvincularán todos tus sub-bots." data-confirm-title="¿Eliminar tu cuenta?" data-confirm-ok="Eliminar cuenta">
+    <%- include('partials/csrf') %>
+    <% if (user.hasPassword) { %>
+      <div>
+        <label for="del-current">Tu contraseña</label>
+        <input id="del-current" name="current" type="password" required autocomplete="current-password" />
+      </div>
+    <% } %>
+    <div>
+      <label for="confirm">Escribe <strong>ELIMINAR</strong> para confirmar</label>
+      <input id="confirm" name="confirm" type="text" required autocomplete="off" autocapitalize="characters" />
+    </div>
+    <button class="btn btn-danger" type="submit">Eliminar mi cuenta</button>
+  </form>
+</section>
+
+<%- include('partials/foot') %>

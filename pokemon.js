@@ -1,5 +1,5 @@
 // ============================================
-//        NIGHTDRIVE-BOT - SISTEMA POKÉMON
+//        ESDEATH-BOT - SISTEMA POKÉMON
 //        RPG completo: captura, niveles, evo,
 //        batallas, equipo, caja, trades, ranking
 // ============================================
@@ -639,15 +639,18 @@ async function createSpawn(rarity) {
   };
 }
 
+const _spawnInFlight = new Set();
 async function trySpawn(sock, from, isGroup) {
-  if (!isGroup || activeSpawns.has(from)) return false;
+  if (!isGroup || activeSpawns.has(from) || _spawnInFlight.has(from)) return false;
   // Opt-in por grupo: solo spawnea si un admin hizo !pokespawn on (por defecto APAGADO)
   if ((db.getSettings(from) || {}).pokeSpawn !== true) return false;
   const now = Date.now();
   if ((lastSpawnAt.get(from) || 0) + SPAWN_COOLDOWN_MS > now) return false;
   if (Math.random() > SPAWN_CHANCE) return false;
-  const spawn = await createSpawn();
-  if (!spawn) return false;
+  _spawnInFlight.add(from);
+  let spawn;
+  try { spawn = await createSpawn(); } finally { _spawnInFlight.delete(from); }
+  if (!spawn || activeSpawns.has(from)) return false;
   lastSpawnAt.set(from, now);
   activeSpawns.set(from, spawn);
   setTimeout(() => {

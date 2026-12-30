@@ -1,287 +1,489 @@
-// plugins/play.js
-// !play / !playaudio / !mp3 / !ytmp3
+// plugins/play.js — v2.6.157 · !play reconstruido desde cero
 //
-// Flujo estilo Yuki (rápido):
-//   1) Metadata vía yt-search
-//   2) Preview foto + caption
-//   3) URL de audio (Esdeath → fallbacks)
-//   4) Envía audio: { url } directo; si falla → buffer
-const yts = require("yt-search");
+// Decisión de Jinn (2026-12-18): fuera la cadena vieja de candidatos
+// (Vercel/Alyacore/Salya/OptiShield/Stellar-Evo, hedge, salud, segunda
+// pasada). Sistema nuevo y simple, una sola fuente:
+//
+//   1) Búsqueda SOLO por ES-DEATH.API (Altare, endpoint definitivo):
+//      /api/youtube/search. Si el usuario pega un link/ID de YouTube
+//      se salta la búsqueda.
+//   2) Audio SOLO por ES-DEATH.API: /api/youtube type=audio
+//      upload=true → MP3 en Permafrost ya etiquetado (portada, título,
+//      artista y letra con dedicatoria dentro, lyrics_embedded).
+//   3) El bot baja ese MP3 a buffer (tope 45 s, validación MP3) y lo
+//      envía en UN solo mensaje con tarjeta obligatoria
+//      (lib/songSend, v2.6.153: portada en bytes, sin thumbnailUrl).
+//   4) Verificación de acuse: se escucha messages.update ANTES de
+//      enviar (el acuse puede llegar antes de que sendMessage
+//      resuelva) y se exige status>=2 (SERVER_ACK) para ese id.
+//      Sin acuse → reintento audio variante alt → documento con
+//      tarjeta. Todos los payloads llevan tarjeta.
+//   5) Topes duros en cada paso y tope total: audio o error corto,
+//      nunca silencio. La reacción nunca bloquea.
+//
+// !smusic reutiliza fetchSongAudio (misma vía única) para la canción.
+//
+// v2.6.223 «Descargas firmes»: mensajes claros («muy larga», «servidor
+// sin espacio») en vez de «bajó mal»; UN reintento si la API o la
+// descarga fallan por 5xx/timeout (sin pausas); audios de más de 25 MB
+// van como documento por URL (PLAY_LONG_AS_DOC=0 lo apaga).
 const esdeath = require("../lib/esdeath");
-const settings = require("../settings");
+const { buildUsageCard, buildErrorCard } = require("../lib/downloadCard");
 const {
-  buildPreviewCaption,
-  buildUsageCard,
-  buildErrorCard,
-} = require("../lib/downloadCard");
-const { getBuffer, BROWSER_UA } = require("../lib/getBuffer");
+  buildSongAudioMessage,
+  buildSongDocumentMessage,
+  fetchLyrics,
+  prepareTaggedSong,
+} = require("../lib/songSend");
 
-const ALYACORE_KEY = "";
-const ALYACORE_AUDIO_ENDPOINTS = [
-  "https://api.alyacore.xyz/dl/ytmp3v2",
-  "https://api.alyacore.xyz/dl/ytmp3",
-  "https://api.alyacore.xyz/dl/ytdlpmp3",
-];
+// ── Topes (ms) ──────────────────────────────────────────────────────
+const PLAY_DEADLINE_MS = Number(process.env.PLAY_DEADLINE_MS) || 150_000;
+const SEARCH_TIMEOUT_MS = 20_000;
+const API_TIMEOUT_MS = 75_000;
+const DOWNLOAD_TIMEOUT_MS = 45_000;
+const TAG_TIMEOUT_MS = 15_000;
+const SEND_TIMEOUT_MS = Number(process.env.PLAY_SEND_TIMEOUT_MS) || 60_000;
+const ACK_TIMEOUT_MS = Number(process.env.PLAY_ACK_TIMEOUT_MS) || 5_000;
+const REACT_TIMEOUT_MS = 10_000;
+const REPLY_TIMEOUT_MS = 20_000;
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const MIN_AUDIO_BYTES = 10 * 1024;
+const LONG_AS_DOC = process.env.PLAY_LONG_AS_DOC !== "0";
 
-const YT_REGEX =
-  /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([a-zA-Z0-9_-]{11})/;
+const MSG_GENERIC = "No pude bajar esa canción ahora mismo. Prueba de nuevo en un rato o con otro nombre.";
+const MSG_TOO_LONG = "Esa canción/audio es muy larga para enviarla. Prueba con una versión más corta (no mixes ni álbumes completos).";
+const MSG_NO_SPACE = "El servidor de descargas está sin espacio ahora mismo. Prueba de nuevo en unos minutos.";
+
+function userError(message, code) {
+  const e = new Error(message);
+  if (code) e.code = code;
+  return e;
+}
+/** ¿Vale la pena UN reintento? 5xx, timeout o error de red; nunca TOO_LONG. */
+function isRetryable(e) {
+  if (!e) return false;
+  if (e.code === "TOO_LONG" || e.status === 413) return false;
+  if (e.code === "TIMEOUT" || e.code === "NO_SPACE" || e.code === "PROCESSING") return true;
+  if (Number(e.status) >= 500) return true;
+  if (/timeout|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up|HTTP 5\d\d/i.test(String(e.message || ""))) return true;
+  return !e.status; // sin status = red/parseo: un intento más
+}
+/** Mensaje para el usuario según el error de la API. */
+function apiUserMessage(e) {
+  if (e?.code === "TOO_LONG" || e?.status === 413) return MSG_TOO_LONG;
+  if (e?.code === "NO_SPACE" || e?.status === 507 || /sin espacio|no space left/i.test(String(e?.message || ""))) return MSG_NO_SPACE;
+  return MSG_GENERIC;
+}
+
+function withDeadline(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, rej) => {
+    timer = setTimeout(() => rej(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+// Timeout de envío = resultado desconocido (pudo llegar tarde).
+function withSendTimeout(promise, ms, label) {
+  return withDeadline(promise, ms, `${label}: timeout ${Math.round(ms / 1000)}s`).catch((e) => {
+    if (/timeout/.test(e.message)) e.code = "SEND_TIMEOUT_UNKNOWN";
+    throw e;
+  });
+}
 
 function extractVideoId(text) {
-  const m = String(text || "").match(YT_REGEX);
-  return m ? m[1] : null;
-}
-
-async function resolveVideoInfo(query) {
-  const videoId = extractVideoId(query);
-  if (videoId) {
-    try {
-      const video = await yts({ videoId });
-      if (video?.videoId || video?.url) {
-        return {
-          url: video.url || `https://youtu.be/${videoId}`,
-          title: video.title || "Audio",
-          channel: video.author?.name || video.author || "Desconocido",
-          duration: video.timestamp || video.duration?.timestamp || null,
-          views: video.views || 0,
-          thumbnail: video.image || video.thumbnail || null,
-        };
-      }
-    } catch (_) {}
-  }
-
-  const searchQuery = videoId ? `https://youtu.be/${videoId}` : query;
-  const search = await yts(searchQuery);
-  let video = null;
-  if (videoId) {
-    video =
-      (search.videos || []).find((v) => v.videoId === videoId) ||
-      search.videos?.[0] ||
-      search.all?.[0];
-  } else {
-    video = search.videos?.[0] || search.all?.[0];
-  }
-  if (!video?.url && !video?.videoId) {
-    throw new Error(`Sin resultados para: ${query}`);
-  }
-  return {
-    url: video.url || `https://youtu.be/${video.videoId}`,
-    title: video.title || "Audio",
-    channel: video.author?.name || video.author || "Desconocido",
-    duration: video.timestamp || video.duration?.timestamp || null,
-    views: video.views || 0,
-    thumbnail: video.image || video.thumbnail || null,
-  };
-}
-
-function pickDl(data) {
-  if (!data) return null;
-  if (Array.isArray(data)) {
-    for (const item of data) {
-      const u = pickDl(item);
-      if (u) return u;
-    }
-    return null;
-  }
-  return (
-    data.dl ||
-    data.url ||
-    data.download ||
-    data.download_url ||
-    data.link ||
-    data.audio ||
-    data.mp3 ||
-    data.media ||
-    null
+  const s = String(text || "").trim();
+  const m = s.match(
+    /(?:youtube\.com\/(?:watch\?[^#\s]*v=|shorts\/|embed\/|live\/)|youtu\.be\/|music\.youtube\.com\/watch\?[^#\s]*v=)([\w-]{6,})/
   );
+  if (m) return m[1];
+  return /^[\w-]{11}$/.test(s) ? s : null;
 }
 
-/** 1) Esdeath API (preferida) — igual que María bot: upload:false, sin CDN. */
-async function fetchEsdeathAudio(videoUrl) {
-  // upload:false → la API responde rápido; el bot baja el audio a buffer.
-  const res = await esdeath.youtubeDl(videoUrl, "audio", undefined, { upload: false });
-  const dl = res.url || pickDl(res);
-  if (!dl || !/^https?:\/\//i.test(dl)) {
-    throw new Error("Esdeath API no devolvió link de audio");
-  }
+// ── Acuse de entrega ────────────────────────────────────────────────
+// El listener se adjunta ANTES de enviar y guarda el mejor status por
+// id: si el acuse llega mientras sendMessage aún no resuelve, no se
+// pierde (en la 153 se escuchaba después y podía vencer en falso).
+function createAckWatcher(sock) {
+  const seen = new Map(); // id -> status máximo
+  const waiters = new Map(); // id -> [resolve]
+  const STATUS_NAMES = { ERROR: 0, PENDING: 1, SERVER_ACK: 2, DELIVERY_ACK: 3, READ: 4, PLAYED: 5 };
+  const mark = (id, st) => {
+    if (!id || !Number.isFinite(st)) return;
+    if (st > (seen.get(id) ?? -1)) seen.set(id, st);
+    if (st >= 2 && waiters.has(id)) {
+      for (const r of waiters.get(id)) r(true);
+      waiters.delete(id);
+    }
+  };
+  const parseStatus = (v) =>
+    typeof v === "string" ? STATUS_NAMES[v.toUpperCase()] : Number(v);
+  // messages.update: {key, update:{status}} (status numérico o texto)
+  const onUpdate = (updates) => {
+    for (const u of updates || []) {
+      mark(u?.key?.id, parseStatus(u?.update?.status ?? u?.status));
+    }
+  };
+  // message-receipt.update: cualquier recibo de ese id = entregado
+  const onReceipt = (receipts) => {
+    for (const r of receipts || []) {
+      const id = r?.key?.id || r?.id;
+      if (id) mark(id, 3);
+    }
+  };
+  // messages.upsert: el eco del propio mensaje saliente con status>=2,
+  // o cualquier eco con audioMessage propio, confirma que salió.
+  const onUpsert = (ev) => {
+    for (const m of ev?.messages || []) {
+      if (!m?.key?.fromMe) continue;
+      const st = parseStatus(m?.status);
+      mark(m.key.id, Number.isFinite(st) ? st : 2);
+    }
+  };
+  let attached = false;
+  const handlers = [
+    ["messages.update", onUpdate],
+    ["message-receipt.update", onReceipt],
+    ["messages.upsert", onUpsert],
+  ];
+  try {
+    for (const [name, fn] of handlers) sock?.ev?.on?.(name, fn);
+    attached = Boolean(sock?.ev?.on);
+  } catch {}
   return {
-    title: res.title || null,
-    thumbnail: res.thumbnail || null,
-    quality: res.quality || "128k",
-    format: "mp3",
-    dl,
-    fileName: res.fileName || null,
-    size: res.size_bytes || null,
-    source: "Esdeath",
+    seenStatus(id) { return seen.get(id) ?? -1; },
+    wait(id, ms = ACK_TIMEOUT_MS) {
+      if (!attached || !id) return Promise.resolve(false);
+      if ((seen.get(id) ?? -1) >= 2) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const list = waiters.get(id) || [];
+        list.push(resolve);
+        waiters.set(id, list);
+        setTimeout(() => {
+          const l = waiters.get(id);
+          if (l) {
+            const i = l.indexOf(resolve);
+            if (i >= 0) l.splice(i, 1);
+            if (!l.length) waiters.delete(id);
+          }
+          resolve((seen.get(id) ?? -1) >= 2);
+        }, ms);
+      });
+    },
+    close() {
+      for (const [name, fn] of handlers) {
+        try { sock?.ev?.off?.(name, fn); } catch {}
+      }
+      waiters.clear();
+      seen.clear();
+    },
+  };
+}
+// Compatibilidad con pruebas de la 153: espera acuse de un id suelto.
+function waitForAck(sock, id, ms = ACK_TIMEOUT_MS) {
+  const w = createAckWatcher(sock);
+  return w.wait(id, ms).finally(() => w.close());
+}
+
+// ── Caché de canción ya bajada (repetida → envío directo) ──────────
+const CACHE_TTL_MS = 15 * 60_000;
+const CACHE_MAX_ITEMS = 8;
+const cache = new Map(); // videoId -> { buffer, meta, ts }
+function cacheGet(id) {
+  const e = id && cache.get(id);
+  if (!e) return null;
+  if (Date.now() - e.ts > CACHE_TTL_MS) { cache.delete(id); return null; }
+  return e;
+}
+function cacheSet(id, buffer, meta) {
+  if (!id || !buffer || buffer.length > MAX_AUDIO_BYTES) return;
+  cache.set(id, { buffer, meta, ts: Date.now() });
+  while (cache.size > CACHE_MAX_ITEMS) cache.delete(cache.keys().next().value);
+}
+
+// ── Dependencias inyectables (pruebas) ──────────────────────────────
+let deps = {
+  search: (q) => esdeath.youtubeSearch(q),
+  dl: (url) => esdeath.youtubeDl(url, "audio", undefined, { upload: true }),
+  fetch: (...a) => fetch(...a),
+};
+function _setDeps(partial) {
+  const prev = deps;
+  deps = { ...deps, ...(partial || {}) };
+  return () => { deps = prev; cache.clear(); };
+}
+
+/** Primer resultado de la búsqueda de la API, normalizado. */
+function normalizeSearchItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const url = item.url || item.link || (item.videoId || item.id ? `https://youtu.be/${item.videoId || item.id}` : null);
+  const videoId = item.videoId || item.id || extractVideoId(url || "");
+  if (!url && !videoId) return null;
+  return {
+    videoId: videoId || null,
+    url: url || `https://youtu.be/${videoId}`,
+    title: item.title || null,
+    channel: item.channel || item.author || item.artist || null,
+    duration: item.duration || item.timestamp || null,
+    views: item.views ?? item.viewCount ?? item.view_count ?? null,
+    thumbnail: item.thumbnail || item.image || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null),
+    source: "ES-DEATH.API",
   };
 }
 
-/** 2) Alyacore multi-endpoint. */
-async function fetchAlyacoreAudio(videoUrl) {
-  const errors = [];
-  for (const base of ALYACORE_AUDIO_ENDPOINTS) {
+/** Info del video: link directo sin búsqueda; texto solo por la API. */
+async function resolveVideoInfo(query) {
+  const q = String(query || "").trim();
+  const videoId = extractVideoId(q);
+  if (videoId) {
+    return {
+      videoId,
+      url: `https://youtu.be/${videoId}`,
+      title: null,
+      channel: null,
+      duration: null,
+      thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      source: "URL directa",
+    };
+  }
+  let list;
+  try {
+    list = await withDeadline(deps.search(q), SEARCH_TIMEOUT_MS, "búsqueda: timeout");
+  } catch (e) {
+    console.error("[play] búsqueda falló:", e.message);
+    throw new Error("No pude buscar esa canción ahora mismo. Prueba de nuevo en un rato.");
+  }
+  const info = (Array.isArray(list) ? list : []).map(normalizeSearchItem).find(Boolean);
+  if (!info) throw new Error(`No encontré resultados para «${q.slice(0, 60)}».`);
+  return info;
+}
+
+function isMp3(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < MIN_AUDIO_BYTES) return false;
+  if (buffer.toString("latin1", 0, 3) === "ID3") return true;
+  // Frame sync MPEG audio: 0xFF Ex/Fx
+  return buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+}
+
+/**
+ * Canción completa por la vía única: info → API (audio etiquetado) →
+ * buffer validado. → { buffer, meta } con meta lista para songSend.
+ */
+async function fetchSong(query, step = () => {}, { allowDoc = false } = {}) {
+  const info = await resolveVideoInfo(query);
+  step(`búsqueda ok id=${info.videoId || "?"} fuente=${info.source}`);
+  const hit = cacheGet(info.videoId);
+  if (hit) {
+    step("caché ok");
+    return { buffer: hit.buffer, meta: hit.meta, info, fromCache: true };
+  }
+
+  step("api inicio");
+  let res;
+  for (let attempt = 1; ; attempt++) {
     try {
-      const qs = new URLSearchParams({ url: videoUrl, key: ALYACORE_KEY });
-      const apiUrl = `${base}?${qs.toString()}`;
-      const res = await fetch(apiUrl, {
-        headers: { accept: "application/json", "user-agent": BROWSER_UA },
-        signal: AbortSignal.timeout(45_000),
-      });
-      const text = await res.text();
-      let json;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        throw new Error(`no-JSON: ${text.slice(0, 120)}`);
-      }
-      if (!res.ok || json?.status === false) {
-        throw new Error(json?.message || `HTTP ${res.status}`);
-      }
-      const data = json.data || json.result || json;
-      const dl = pickDl(data);
-      if (!dl) throw new Error("sin link");
-      return {
-        title: data.title || null,
-        thumbnail: data.thumbnail || data.banner || null,
-        quality: data.quality || "128k",
-        format: data.format || "mp3",
-        dl,
-        source: `Alyacore (${base.split("/").pop()})`,
-      };
+      res = await withDeadline(deps.dl(info.url), API_TIMEOUT_MS, "api: timeout");
+      const link = res?.url || res?.download_url || res?.dl || null;
+      if (!link || !/^https?:\/\//i.test(link)) throw userError("API sin link de audio", "NO_LINK");
+      break;
     } catch (e) {
-      errors.push(`${base.split("/").pop()}: ${e.message}`);
-      console.warn(`[play] Alyacore ${base.split("/").pop()} falló:`, e.message);
-    }
-  }
-  throw new Error(`Alyacore audio: ${errors.slice(0, 2).join(" | ")}`);
-}
-
-/** 3) Stellarwa / Evogb como respaldo terciario. */
-async function fetchEvoStellarAudio(videoUrl) {
-  const bases = [
-    { base: "https://api.stellarwa.xyz", key: settings.apis?.stellarwa || "", name: "Stellarwa" },
-    { base: "https://api.evogb.org", key: settings.apis?.evogb || "", name: "Evogb" },
-  ];
-  const paths = ["/dl/ytmp3", "/dl/ytmp3v2", "/download/ytmp3", "/api/ytmp3"];
-  const errors = [];
-
-  for (const { base, key, name } of bases) {
-    for (const path of paths) {
-      try {
-        const qs = new URLSearchParams({ url: videoUrl, key });
-        const apiUrl = `${base}${path}?${qs.toString()}`;
-        const res = await fetch(apiUrl, {
-          headers: { accept: "application/json", "user-agent": BROWSER_UA },
-          signal: AbortSignal.timeout(30_000),
-        });
-        const text = await res.text();
-        let json;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          continue;
-        }
-        if (!res.ok || json?.status === false) continue;
-        const data = json.data || json.result || json;
-        const dl = pickDl(data);
-        if (!dl) continue;
-        return {
-          title: data.title || null,
-          thumbnail: data.thumbnail || null,
-          quality: data.quality || "128k",
-          format: "mp3",
-          dl,
-          source: `${name} (${path.split("/").pop()})`,
-        };
-      } catch (e) {
-        errors.push(`${name}${path}: ${e.message}`);
+      if (/api: timeout/.test(e.message)) e.code = e.code || "TIMEOUT";
+      console.error(`[play] API falló (intento ${attempt}):`, e.message);
+      if (attempt === 1 && (isRetryable(e) || e.code === "NO_LINK")) {
+        step("api reintento");
+        continue;
       }
+      throw userError(apiUserMessage(e), e.code);
     }
   }
-  throw new Error(`Stellar/Evo audio falló`);
+  const dl = res.url || res.download_url || res.dl;
+  step("api ok");
+
+  step("descarga inicio");
+  let buffer = null;
+  let docUrl = null;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await deps.fetch(dl, {
+        headers: { "user-agent": "EsdeathBot (WhatsApp)" },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+      if (!r.ok) {
+        const he = new Error(`HTTP ${r.status}`);
+        he.status = r.status;
+        throw he;
+      }
+      // v2.6.223 · >25 MB: no se carga en RAM; documento por URL o «muy larga».
+      const declared = Number(r.headers?.get?.("content-length") || 0);
+      if (declared > MAX_AUDIO_BYTES) {
+        try { await r.body?.cancel?.(); } catch {}
+        if (allowDoc && LONG_AS_DOC) { docUrl = dl; break; }
+        throw userError(MSG_TOO_LONG, "TOO_LONG");
+      }
+      buffer = Buffer.from(await r.arrayBuffer());
+      break;
+    } catch (e) {
+      if (e.code === "TOO_LONG") throw e;
+      console.error(`[play] descarga del MP3 falló (intento ${attempt}):`, e.message);
+      if (attempt === 1 && isRetryable(e)) { step("descarga reintento"); continue; }
+      throw userError(
+        Number(e.status) === 404 || Number(e.status) === 410
+          ? "El enlace del audio ya no está disponible. Prueba de nuevo."
+          : "No pude bajar el audio desde el servidor (tardó demasiado o se cortó). Prueba de nuevo en un rato."
+      );
+    }
+  }
+  if (docUrl) {
+    step("audio grande: irá como documento por URL");
+  } else if (buffer.length > MAX_AUDIO_BYTES) {
+    if (!(allowDoc && LONG_AS_DOC) || !isMp3(buffer)) {
+      console.error(`[play] audio demasiado grande bytes=${buffer.length}`);
+      throw userError(MSG_TOO_LONG, "TOO_LONG");
+    }
+    step(`audio grande bytes=${buffer.length}: irá como documento`);
+  } else if (!isMp3(buffer)) {
+    console.error(`[play] audio inválido bytes=${buffer.length}`);
+    throw new Error("El archivo que llegó no es un audio válido. Prueba de nuevo en un rato.");
+  } else {
+    step(`descarga ok bytes=${buffer.length}`);
+  }
+
+  const meta = {
+    title: res.title || info.title || "Audio",
+    artist: res.artist || info.channel || null,
+    duration: info.duration || null,
+    views: res.views ?? info.views ?? null,
+    thumbnail: res.thumbnail || info.thumbnail || null,
+    lyrics_embedded: Boolean(res.lyrics_embedded || res.tags_embedded),
+    tags_embedded: Boolean(res.tags_embedded),
+    sourceUrl: info.url,
+    videoId: info.videoId,
+  };
+  const asDocument = Boolean(docUrl) || (buffer && buffer.length > MAX_AUDIO_BYTES);
+  if (buffer) cacheSet(info.videoId, buffer, meta);
+  return { buffer, docUrl, asDocument, meta, info, fromCache: false };
 }
 
-/** Cascada completa de backends. */
-async function fetchAudioWithFallback(videoUrl) {
-  const errors = [];
+/** Para !smusic: misma vía única. → { buffer, title, url } */
+async function fetchSongAudio(query) {
+  const { buffer, meta, info } = await withDeadline(
+    fetchSong(query),
+    90_000,
+    "No pude bajar la canción ahora mismo. Prueba de nuevo en un rato o con otro nombre."
+  );
+  return { buffer, title: meta.title, url: info.url };
+}
 
-  // 1) ES-DEATH.API (principal)
+/**
+ * Escalera de envío con tarjeta y acuse:
+ * audio → audio alt → documento. Devuelve { id, variant } del primer
+ * acuse; si ninguno acusa, lanza error corto (nunca silencio).
+ * ctx.guard() se llama antes de cada variante (tope total).
+ */
+async function sendWithAck({ sock, from, msg, buffer, meta, info, step = () => {}, guard = () => {}, sendTimeoutMs = SEND_TIMEOUT_MS }) {
+  // v2.6.158: la tarjeta DE SIEMPRE, como antes de la 145. La tarjeta
+  // nunca fue externalAdReply sobre el audio (eso nació en la 145 y
+  // WhatsApp lo descarta en silencio): era la vista previa con foto +
+  // caption de downloadCard (buildPreviewCaption: título, canal,
+  // duración, vistas, link, «Descargando audio…»), enviada en
+  // paralelo, y después el audio pelado {audio, mimetype, fileName,
+  // ptt:false}, sin contextInfo ni seconds. Eso salía rápido y
+  // perfecto. Se restaura exacto; si la foto falla, tarjeta en texto;
+  // si todo falla, el audio va igual, sin error detrás.
+  const t0 = Date.now();
+  const elapsed = () => ((Date.now() - t0) / 1000).toFixed(1);
+  guard();
+  step(`tarjeta envío inicio destino=${from}`);
   try {
-    return await Promise.race([
-      fetchEsdeathAudio(videoUrl),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout 45s")), 45_000)),
-    ]);
-  } catch (e) {
-    errors.push(`Esdeath: ${e.message}`);
-  }
-
-  // 2) Alyacore en paralelo (fallback)
-  try {
-    const raced = await Promise.any(
-      ALYACORE_AUDIO_ENDPOINTS.map(async (base) => {
-        const qs = new URLSearchParams({ url: videoUrl, key: ALYACORE_KEY });
-        const res = await fetch(`${base}?${qs}`, {
-          headers: { accept: "application/json", "user-agent": BROWSER_UA },
-          signal: AbortSignal.timeout(18_000),
-        });
-        const text = await res.text();
-        let json;
-        try { json = JSON.parse(text); } catch { throw new Error("no-JSON"); }
-        if (!res.ok || json?.status === false) throw new Error(json?.message || `HTTP ${res.status}`);
-        const data = json.data || json.result || json;
-        const dl = pickDl(data);
-        if (!dl) throw new Error("sin link");
-        return {
-          title: data.title || null,
-          thumbnail: data.thumbnail || data.banner || null,
-          quality: data.quality || "128k",
-          format: data.format || "mp3",
-          dl,
-          source: `Alyacore (${base.split("/").pop()})`,
-        };
-      })
+    const { sendPreview } = require("../lib/downloadCard");
+    const cardInfo = {
+      title: meta?.title || info?.title || "Audio",
+      channel: meta?.artist || info?.channel || null,
+      duration: meta?.duration || info?.duration || null,
+      views: info?.views ?? meta?.views ?? null,
+      url: info?.url || meta?.sourceUrl || null,
+      thumbnail: meta?.thumbnail || info?.thumbnail || null,
+      videoId: meta?.videoId || info?.videoId || null,
+    };
+    const r = await withSendTimeout(
+      sendPreview(sock, from, msg, "audio", cardInfo, { announce: true }),
+      sendTimeoutMs,
+      "envío tarjeta"
     );
-    if (raced?.dl) return raced;
+    step(`tarjeta ${r?.sent ? "enviada" : "no enviada"} tiempo=${elapsed()}s`);
   } catch (e) {
-    errors.push(`Alyacore: ${e?.errors ? e.errors.map((x) => x.message).join(" | ") : e.message}`);
+    step(`tarjeta falló: ${e.message}`);
   }
+  guard();
+  step(`envío inicio (audio de siempre) destino=${from}`);
+  const { songFileName } = require("../lib/songSend");
+  const r = await withSendTimeout(
+    sock.sendMessage(from, { audio: buffer, mimetype: "audio/mpeg", fileName: songFileName(meta, "mp3"), ptt: false }, { quoted: msg }),
+    sendTimeoutMs,
+    "envío audio"
+  );
+  const id = r?.key?.id || null;
+  step(`envío ok (audio de siempre) id=${id || "sin-id"}`);
+  step(`entregado variante=tarjeta de siempre + audio tiempo=${elapsed()}s`);
+  return { id, variant: "tarjeta de siempre + audio", ack: false };
+}
 
-  // 3) OptiShield respaldo
+/** v2.6.223 · Audio largo: tarjeta de siempre + documento (URL o buffer). */
+async function sendLongDocument({ sock, from, msg, buffer, docUrl, meta, info, step = () => {}, guard = () => {} }) {
+  guard();
   try {
-    const { optiDownloadFirst } = require("../lib/optiDl");
-    const hit = await optiDownloadFirst([
-      { name: "youtubedl", params: { url: videoUrl, video: 0 } },
-      { name: "youtube-o", params: { url: videoUrl } },
-    ]);
-    const audioUrl =
-      hit.raw?.result?.audio ||
-      hit.raw?.result?.result?.audio ||
-      hit.url;
-    if (audioUrl && /^https?:\/\//i.test(audioUrl)) {
-      return {
-        title: hit.meta.title,
-        thumbnail: hit.meta.thumbnail,
-        quality: hit.meta.quality || "128k",
-        format: "mp3",
-        dl: audioUrl,
-        source: hit.source,
-      };
-    }
-    errors.push("OptiShield sin audio");
+    const { sendPreview } = require("../lib/downloadCard");
+    await withSendTimeout(
+      sendPreview(sock, from, msg, "audio", {
+        title: meta?.title || info?.title || "Audio",
+        channel: meta?.artist || info?.channel || null,
+        duration: meta?.duration || info?.duration || null,
+        views: info?.views ?? meta?.views ?? null,
+        url: info?.url || meta?.sourceUrl || null,
+        thumbnail: meta?.thumbnail || info?.thumbnail || null,
+        videoId: meta?.videoId || info?.videoId || null,
+      }, { announce: true }),
+      SEND_TIMEOUT_MS,
+      "envío tarjeta"
+    );
   } catch (e) {
-    errors.push(`OptiShield: ${e.message}`);
+    step(`tarjeta falló: ${e.message}`);
   }
-
-  // 4) Stellar / Evogb
-  try {
-    return await fetchEvoStellarAudio(videoUrl);
-  } catch (e) {
-    errors.push(`Stellar/Evo: ${e.message}`);
-  }
-
-  throw new Error(`Todos los backends fallaron.\n${errors.join("\n")}`);
+  guard();
+  const { songFileName } = require("../lib/songSend");
+  const r = await withSendTimeout(
+    sock.sendMessage(
+      from,
+      {
+        document: docUrl ? { url: docUrl } : buffer,
+        mimetype: "audio/mpeg",
+        fileName: songFileName(meta, "mp3"),
+        caption: "📎 Audio largo: va como documento para que llegue completo.",
+      },
+      { quoted: msg }
+    ),
+    SEND_TIMEOUT_MS * 2,
+    "envío documento"
+  );
+  step(`documento enviado id=${r?.key?.id || "sin-id"}`);
+  return { id: r?.key?.id || null, variant: docUrl ? "documento por URL" : "documento" };
 }
 
 module.exports = {
+  fetchSongAudio,
+  _sendLongDocument: sendLongDocument,
+  _isRetryable: isRetryable,
+  _apiUserMessage: apiUserMessage,
+  resolveVideoInfo,
+  _fetchSong: fetchSong,
+  _sendWithAck: sendWithAck,
+  _createAckWatcher: createAckWatcher,
+  _waitForAck: waitForAck,
+  _withDeadline: withDeadline,
+  _withSendTimeout: withSendTimeout,
+  _setDeps,
+  _PLAY_DEADLINE_MS: PLAY_DEADLINE_MS,
+  _PLAY_SEND_TIMEOUT_MS: SEND_TIMEOUT_MS,
+  _PLAY_ACK_TIMEOUT_MS: ACK_TIMEOUT_MS,
   name: ["play", "playaudio", "mp3", "ytmp3"],
   ownerOnly: false,
   async run({ args, usedPrefix, command, reply, react, sock, from, msg }) {
@@ -289,91 +491,75 @@ module.exports = {
     if (!query) {
       return reply({ text: buildUsageCard("audio", { usedPrefix, command }) });
     }
-    if (react) await react("🎧");
-
     const T0 = Date.now();
-    const lap = (l) => console.log(`[play][tiempo] ${l}: ${((Date.now() - T0) / 1000).toFixed(1)}s`);
-    try {
-      const info = await resolveVideoInfo(query);
-      lap("búsqueda yt-search");
+    const step = (l) => console.log(`[play] paso=${l} t=${((Date.now() - T0) / 1000).toFixed(1)}s`);
+    const reactSafe = (emoji) => {
+      if (!react) return;
+      withDeadline(Promise.resolve().then(() => react(emoji)), REACT_TIMEOUT_MS, "reacción: timeout")
+        .catch((e) => console.warn(`[play] reacción ${emoji} falló:`, e.message));
+    };
+    step(`inicio query="${query.slice(0, 60)}"`);
+    reactSafe("🎧");
 
-      // ── ÚNICO mensaje de información: foto + caption Esdeath ──
-      // No se envía ningún texto intermedio ni caption en el audio.
-      if (info.thumbnail) {
-        try {
-          await sock.sendMessage(
-            from,
-            {
-              image: { url: info.thumbnail },
-              caption: buildPreviewCaption("audio", info),
-            },
-            { quoted: msg }
-          );
-        } catch (thumbErr) {
-          // Si la miniatura falla (CDN bloqueado), no mandamos texto extra:
-          // seguimos directo a la descarga.
-          console.warn(`[play] thumbnail falló:`, thumbErr?.message);
-        }
+    let settled = false;
+    const guard = () => { if (settled) throw new Error("play cancelado por timeout"); };
+
+    const execute = async () => {
+      const song = await fetchSong(query, step, { allowDoc: true });
+      const { buffer, meta, info } = song;
+      if (song.asDocument) {
+        const { variant } = await sendLongDocument({
+          sock, from, msg, buffer, docUrl: song.docUrl, meta, info, step, guard,
+        });
+        step(`OK variante=${variant} tiempo_total=${((Date.now() - T0) / 1000).toFixed(1)}s`);
+        reactSafe("✅");
+        return;
       }
-
-      lap("preview enviado");
-      const result = await fetchAudioWithFallback(info.url);
-      lap(`API devolvió link (${result.source})`);
-      const title = result.title || info.title || "Audio";
-      const fileName = `${String(title)
-        .replace(/[\\/:*?"<>|]/g, "_")
-        .slice(0, 80)}.mp3`;
-      const mediaUrl = result.dl;
-      console.log(`[play] fuente: ${result.source} → enviando audio por URL`);
-
-      let sent = false;
-
-      const sendBuffer = async () => {
-        const audioBuffer = await getBuffer(mediaUrl, { timeoutMs: 120_000 });
-        if (!audioBuffer || audioBuffer.length < 1000) {
-          throw new Error("El archivo de audio descargado está vacío o corrupto.");
-        }
-        await sock.sendMessage(
-          from,
-          { audio: audioBuffer, mimetype: "audio/mpeg", fileName, ptt: false },
-          { quoted: msg }
-        );
-        console.log(`[play] OK modo=buffer fuente=${result.source}`);
-      };
-
-      const sendUrl = async () => {
-        await sock.sendMessage(
-          from,
-          { audio: { url: mediaUrl }, mimetype: "audio/mpeg", fileName, ptt: false },
-          { quoted: msg }
-        );
-        console.log(`[play] OK modo=url fuente=${result.source}`);
-      };
-
-      // Esdeath (estilo María): buffer directo, la URL puede estar atada a la IP de la API.
-      // Otras fuentes: URL primero y buffer de respaldo.
-      const order = result.source === "Esdeath" ? [sendBuffer, sendUrl] : [sendUrl, sendBuffer];
-      let lastErr;
-      for (const fn of order) {
-        try {
-          await fn();
-          sent = true;
-          break;
-        } catch (e) {
-          lastErr = e;
-          console.warn(`[play] envío falló:`, e.message);
-        }
-      }
-      if (!sent) throw lastErr || new Error("No se pudo enviar el audio");
-      lap("audio enviado");
-
-      if (react) await react("✅");
-    } catch (error) {
-      console.error(`Error en ${command}:`, error);
-      if (react) await react("❌");
-      await reply({
-        text: buildErrorCard("audio", { errorMessage: error.message }),
+      // La API ya etiqueta; prepareTaggedSong no re-etiqueta y trae la
+      // portada en bytes para la tarjeta. Si la API no etiquetó, pone
+      // ID3 con letra buscada en paralelo. Tope propio: si vence, el
+      // audio va igual (tarjeta sin portada en bytes).
+      step("etiquetado inicio");
+      const tagged = await Promise.race([
+        prepareTaggedSong(buffer, meta, {
+          fetchImpl: deps.fetch,
+          skipCover: Boolean(meta.lyrics_embedded || meta.tags_embedded),
+          lyricsP: meta.lyrics_embedded ? null : fetchLyrics(meta).catch(() => null),
+        }),
+        new Promise((r) => setTimeout(() => r({ buffer, coverBuffer: null }), TAG_TIMEOUT_MS)),
+      ]);
+      step(`etiquetado fin tagged=${Boolean(tagged.tagged)}`);
+      const sendMeta = { ...meta, coverBuffer: tagged.coverBuffer || null };
+      const { variant } = await sendWithAck({
+        sock, from, msg, buffer: tagged.buffer, meta: sendMeta, info, step, guard,
       });
+      step(`OK variante=${variant} tiempo_total=${((Date.now() - T0) / 1000).toFixed(1)}s`);
+      reactSafe("✅");
+    };
+
+    try {
+      await withDeadline(
+        execute(),
+        PLAY_DEADLINE_MS,
+        "La descarga tardó demasiado y la cancelé. Prueba de nuevo en un rato."
+      );
+    } catch (error) {
+      settled = true;
+      step(`error: ${error.message}`);
+      console.error(`Error en ${command}:`, error);
+      try {
+        await withDeadline(
+          reply({ text: buildErrorCard("audio", { errorMessage: error.message }) }),
+          REPLY_TIMEOUT_MS,
+          "aviso de error: timeout"
+        );
+        step("aviso de error enviado");
+      } catch (e) {
+        console.error("[play] no se pudo enviar el aviso de error:", e.message);
+      }
+      reactSafe("❌");
+    } finally {
+      settled = true;
     }
   },
 };

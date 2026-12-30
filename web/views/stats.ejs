@@ -1,0 +1,43 @@
+<%- include('partials/head') %>
+
+<header class="page-head">
+  <span class="eyebrow">Observatorio imperial</span>
+  <h1>Estadísticas</h1>
+  <p>Estado del proceso del bot y de tu cuenta.</p>
+</header>
+
+<section class="card">
+  <h2>❄ El bot</h2>
+  <div class="stats">
+    <div class="stat"><strong><%= processUptime || '—' %></strong><span>Tiempo activo</span></div>
+    <div class="stat"><strong><%= memRss || '—' %></strong><span>RAM (RSS)</span></div>
+    <div class="stat"><strong><%= memHeap || '—' %></strong><span>Heap usado</span></div>
+    <div class="stat"><strong style="color:<%= botOnline ? 'var(--ok)' : 'var(--danger)' %>"><%= botOnline ? 'En línea' : 'Fuera de línea' %></strong><span>Bot principal</span></div>
+  </div>
+
+  <h2>Tu cuenta</h2>
+  <div class="stats">
+    <div class="stat"><strong><%= used %> / <%= slots %></strong><span>Cupos de sub-bots</span></div>
+    <div class="stat"><strong style="color:<%= premium ? 'var(--gold2)' : 'var(--ice-bright)' %>"><%= premium ? 'Premium' : 'Normal' %></strong><span>Plan</span></div>
+    <div class="stat"><strong><%= activeBots %></strong><span>En línea</span></div>
+    <div class="stat"><strong><%= pendingBots %></strong><span>Pendientes</span></div>
+  </div>
+</section>
+
+<% if (typeof levelTop !== 'undefined' && levelTop && levelTop.length) { %>
+  <section class="card">
+    <h2>♛ Top niveles del bot</h2>
+    <div class="list">
+      <% levelTop.forEach(function (u, i) { %>
+        <div class="item">
+          <span><span class="rank<%= i < 3 ? ' r' + (i + 1) : '' %>"><%= i + 1 %></span><span class="mono"><%= u.id %></span> · Nv. <strong><%= u.level %></strong></span>
+          <span class="meta"><%= u.xp %> XP · <%= u.commands || 0 %> comandos</span>
+        </div>
+      <% }) %>
+    </div>
+  </section>
+<% } %>
+
+<div style="margin-top:1.4rem"><a class="btn btn-ghost" href="/dashboard">← Volver al panel</a></div>
+
+<%- include('partials/foot') %>

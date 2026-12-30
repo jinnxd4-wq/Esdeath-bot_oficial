@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050a14">
+  <title>Estadísticas · Esdeath</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231971c2'/><text x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' fill='white' text-anchor='middle'>E</text></svg>">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/pages.css">
+</head>
+<body>
+  <div class="snow-layer">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
+
+  <div class="app-shell">
+    <div class="app-main page">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Estadísticas</h1>
+          <p class="page-subtitle">Uso del bot en los últimos 7 días · datos en vivo desde el motor del bot</p>
+        </div>
+        <div class="flex gap-2">
+          <div class="chip active" data-range="7d">7 días</div>
+          <div class="chip" data-range="30d">30 días</div>
+          <div class="chip" data-range="all">Todo</div>
+          <button class="btn btn-ghost btn-sm" data-theme-toggle aria-label="Cambiar tema"><span data-theme-icon></span></button>
+        </div>
+      </div>
+
+      <div class="demo-banner">
+        <span data-icon="info"></span>
+        <span>Gráficas con datos de ejemplo. Las estadísticas reales del bot están en el <a href="/stats">panel clásico</a>.</span>
+      </div>
+
+      <!-- KPIs -->
+      <div class="stat-grid" style="margin-bottom: var(--sp-5)">
+        <div class="stat-card">
+          <div class="stat-label">Mensajes (7d)</div>
+          <div class="stat-value">3,422</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> +12% vs semana previa</div>
+          <div class="stat-icon" data-icon="send"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Comandos (7d)</div>
+          <div class="stat-value">1,838</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> +8%</div>
+          <div class="stat-icon" data-icon="commands"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Usuarios únicos</div>
+          <div class="stat-value">1,289</div>
+          <div class="stat-trend up"><span data-icon="arrow_up"></span> +47 nuevos</div>
+          <div class="stat-icon" data-icon="user"></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Tasa de éxito</div>
+          <div class="stat-value">99.6%</div>
+          <div class="stat-trend down"><span data-icon="arrow_down"></span> 3 errores</div>
+          <div class="stat-icon" data-icon="shield"></div>
+        </div>
+      </div>
+
+      <!-- Mensajes por día -->
+      <div class="chart-card" style="margin-bottom: var(--sp-5)">
+        <div class="chart-head">
+          <div>
+            <div class="chart-title">Mensajes por día</div>
+            <div class="chart-sub">Total de mensajes procesados por el bot esta semana</div>
+          </div>
+          <span class="badge badge-info">7 días</span>
+        </div>
+        <div id="chartMessages"></div>
+      </div>
+
+      <div class="grid grid-2" style="margin-bottom: var(--sp-5)">
+        <!-- Comandos por día -->
+        <div class="chart-card">
+          <div class="chart-head">
+            <div>
+              <div class="chart-title">Comandos por día</div>
+              <div class="chart-sub">Ejecuciones de comandos</div>
+            </div>
+          </div>
+          <div id="chartCommands"></div>
+        </div>
+
+        <!-- Top comandos -->
+        <div class="chart-card">
+          <div class="chart-head">
+            <div>
+              <div class="chart-title">Comandos más usados</div>
+              <div class="chart-sub">Top 8 de la semana</div>
+            </div>
+          </div>
+          <div class="bar-list" id="topCommands"></div>
+        </div>
+      </div>
+
+      <div class="grid grid-2" style="margin-bottom: var(--sp-5)">
+        <!-- Distribución por categoría -->
+        <div class="chart-card">
+          <div class="chart-head">
+            <div>
+              <div class="chart-title">Uso por categoría</div>
+              <div class="chart-sub">Distribución porcentual</div>
+            </div>
+          </div>
+          <div id="chartDonut" style="display: flex; align-items: center; gap: var(--sp-5); flex-wrap: wrap"></div>
+        </div>
+
+        <!-- Errores por API -->
+        <div class="chart-card">
+          <div class="chart-head">
+            <div>
+              <div class="chart-title">Salud de APIs externas</div>
+              <div class="chart-sub">Estado de servicios de terceros</div>
+            </div>
+          </div>
+          <div class="bar-list" id="apiHealth"></div>
+        </div>
+      </div>
+
+      <!-- Distribución por socket -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Mensajes por socket</div>
+          <span class="badge badge-info">6 sockets</span>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>Socket</th>
+                <th>Estado</th>
+                <th>Mensajes</th>
+                <th>RAM</th>
+                <th>% del total</th>
+              </tr>
+            </thead>
+            <tbody id="socketRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button class="fab-top" id="fabTop" data-icon="arrow_up" aria-label="Volver arriba"></button>
+
+  <script src="js/mock-data.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/stats.js"></script>
+</body>
+</html>

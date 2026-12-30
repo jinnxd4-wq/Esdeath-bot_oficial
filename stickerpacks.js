@@ -1,5 +1,5 @@
 // ── stickerpacks.js ──────────────────────────────────────────────────────────
-// Sistema de paquetes de stickers persistentes para Nightdrive-bot
+// Sistema de paquetes de stickers persistentes para Esdeath-bot
 // (inspirado en cmds/sticker/*.js de Monkey-D-Luffy-Bot-MD).
 //
 // Almacenamiento:
@@ -40,7 +40,7 @@ function loadDB() {
 function saveDB(db) {
   _dbCache = db;
   _writeQueue = _writeQueue
-    .then(() => fs.promises.writeFile(DATA_PATH, JSON.stringify(db, null, 2)))
+    .then(() => fs.promises.writeFile(DATA_PATH, JSON.stringify(db)))
     .catch((err) => console.error("stickerpacks.js: error guardando stickerpacks.json →", err?.message || err));
 }
 

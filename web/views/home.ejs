@@ -1,44 +1,201 @@
 <%- include('partials/head') %>
+<%
+  const nCmds = Number(stats.commands) || 0;
+  const nAlias = Number(stats.aliasTotal) || 0;
+  const nCats = Number(stats.categories) || 0;
+  const CHANNEL = 'https://whatsapp.com/channel/0029VbELOpwCsU9Q9J898A0C';
+%>
 
-<section class="hero">
-  <div class="hero-badge">❄ ESDEATH · SUB-BOTS</div>
-  <h1>Tu WhatsApp.<br />Tu sub-bot.<br />Tu imperio de hielo.</h1>
-  <p>
-    Vincula un sub-bot de <strong style="color:var(--ice)">Esdeath</strong> desde la web.
-    Elige plan normal o premium, genera el código e introdúcelo en WhatsApp.
-  </p>
-  <div class="hero-actions">
+<section class="hero" aria-labelledby="hero-title">
+  <div class="hero-visual">
+    <svg class="hero-ring" viewBox="0 0 400 400" aria-hidden="true">
+      <g fill="none" stroke="url(#g-ice)" stroke-width=".6" opacity=".8">
+        <circle cx="200" cy="200" r="196" stroke-dasharray="2 6"/>
+        <circle cx="200" cy="200" r="170"/>
+        <circle cx="200" cy="200" r="150" stroke-dasharray="40 10 4 10"/>
+      </g>
+      <g stroke="#d8b46a" stroke-width=".8" opacity=".55"><path d="M200 0v26M200 374v26M0 200h26M374 200h26"/></g>
+    </svg>
+    <div class="hero-frame">
+      <img src="/panel/assets/bg/esdeath-pose-2.jpg" alt="Esdeath, la emperatriz del hielo" width="368" height="656" fetchpriority="high" />
+    </div>
+    <div class="float-chip c1"><i>IA</i><span>Ejecuta comandos<small>con solo pedírselo</small></span></div>
+    <div class="float-chip c2"><i>♛</i><span>Sub-bots premium<small>tu propio bot en minutos</small></span></div>
+  </div>
+
+  <div class="hero-copy">
+    <span class="eyebrow">Bot de WhatsApp · Imperio de hielo</span>
+    <h1 id="hero-title" class="hero-title">Esdeath</h1>
+    <p class="hero-lead">La emperatriz del hielo ahora gobierna tu WhatsApp.</p>
+    <p class="hero-text">Una IA que entiende lo que le pides y ejecuta los comandos por ti, sub-bots propios, gacha, economía, descargas, juegos y moderación implacable. Todo en un solo bot.</p>
+    <div class="hero-actions">
+      <% if (user) { %>
+        <a class="btn btn-primary btn-lg" href="/pair">Vincular sub-bot <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost btn-lg" href="/dashboard">Abrir panel</a>
+      <% } else { %>
+        <a class="btn btn-primary btn-lg" href="/register">Crear mi sub-bot <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost btn-lg" href="/comandos">Ver comandos</a>
+      <% } %>
+    </div>
+    <div class="hero-stats" aria-label="Estado del bot">
+      <div class="hstat">
+        <b data-count="<%= nCmds %>"><%= nCmds %></b>
+        <span>Comandos</span>
+        <% if (nAlias > nCmds) { %><small><span data-count="<%= nAlias %>"><%= nAlias %></span> con alias</small><% } %>
+      </div>
+      <div class="hstat">
+        <b data-count="<%= nCats %>"><%= nCats %></b>
+        <span>Categorías</span>
+      </div>
+      <div class="hstat status">
+        <i class="dot<%= stats.online ? ' on' : '' %>" aria-hidden="true"></i>
+        <b><%= stats.online ? 'En línea' : 'Fuera' %></b>
+        <span><%= stats.online ? 'Bot activo' : 'de línea' %></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="marquee" aria-hidden="true">
+  <div class="marquee-track">
+    <% for (let k = 0; k < 2; k++) { %>
+      <span>IA con poderes</span><span>Sub-bots</span><span>Gacha de waifus</span><span>Economía imperial</span><span>Stickers</span><span>Descargas</span><span>Juegos y niveles</span><span>Moderación</span><span>Bienvenidas</span><span>Audios automáticos</span>
+    <% } %>
+  </div>
+</div>
+
+<section class="section" aria-labelledby="feat-title">
+  <div class="section-head" data-reveal>
+    <span class="eyebrow both">El arsenal del imperio</span>
+    <h2 id="feat-title">Todo lo que tu grupo necesita, <span class="grad">congelado en un solo bot</span></h2>
+    <p><%= nCmds %> comandos reales<% if (nAlias > nCmds) { %> (<%= nAlias %> formas de llamarlos)<% } %> repartidos en <%= nCats %> categorías.</p>
+  </div>
+  <div class="features">
+    <article class="feature gold" data-reveal>
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18 9.4l-4.2 1.8L12 16l-1.8-4.8L6 9.4l4.2-1.8z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8zM5 15l.6 1.4L7 17l-1.4.6L5 19l-.6-1.4L3 17l1.4-.6z"/></svg></div>
+      <h3>IA que ejecuta comandos</h3>
+      <p>Háblale normal: «hazme un sticker», «ponme una canción», «quién está en el top». Entiende y lo hace por ti.</p>
+      <div class="tags"><code>!ia</code><code>!genimg</code><code>!editar</code></div>
+    </article>
+    <article class="feature" data-reveal="2">
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="2"/><rect x="13" y="4" width="8" height="7" rx="2"/><rect x="8" y="14" width="8" height="7" rx="2"/><path d="M7 11v1.5h10V11M12 12.5V14"/></svg></div>
+      <h3>Sub-bots propios</h3>
+      <p>Convierte tu número en un bot Esdeath con un código de 8 caracteres. Sin QR, desde el mismo teléfono.</p>
+      <div class="tags"><code>!code</code><code>!sublist</code></div>
+    </article>
+    <article class="feature" data-reveal="3">
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="11" height="15" rx="2"/><path d="M9 21h9a2 2 0 0 0 2-2V8"/><path d="M9.5 7.5l1 2 2 .3-1.5 1.4.4 2-1.9-1-1.9 1 .4-2L6.5 9.8l2-.3z"/></svg></div>
+      <h3>Gacha y economía</h3>
+      <p>Reclama personajes, colecciona, intercambia y amasa fortuna con trabajo, banco, apuestas y rankings.</p>
+      <div class="tags"><code>!rw</code><code>!daily</code><code>!baltop</code></div>
+    </article>
+    <article class="feature" data-reveal>
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/></svg></div>
+      <h3>Descargas al instante</h3>
+      <p>Música y video de YouTube, TikTok, Instagram, Facebook, X, Pinterest y Spotify con su propia API.</p>
+      <div class="tags"><code>!play</code><code>!tiktok</code><code>!pin</code></div>
+    </article>
+    <article class="feature" data-reveal="2">
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="11" rx="4"/><path d="M7 11v3M5.5 12.5h3"/><circle cx="16" cy="11.5" r=".8" fill="currentColor"/><circle cx="18" cy="13.5" r=".8" fill="currentColor"/></svg></div>
+      <h3>Juegos y niveles</h3>
+      <p>Tres en raya, trivias, perfiles con XP y niveles, stickers al momento y mil formas de pasarla bien.</p>
+      <div class="tags"><code>!sticker</code><code>!profile</code><code>!ttt</code></div>
+    </article>
+    <article class="feature" data-reveal="3">
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
+      <h3>Moderación implacable</h3>
+      <p>Antilink, bienvenidas y despedidas, avisos, solo-admins y control total de qué bot responde en cada grupo.</p>
+      <div class="tags"><code>!antilink</code><code>!welcome</code><code>!kick</code></div>
+    </article>
+  </div>
+</section>
+
+<section class="section showcase" aria-labelledby="ia-title">
+  <div class="showcase-copy" data-reveal>
+    <span class="eyebrow">Inteligencia imperial</span>
+    <h2 id="ia-title">No memorices comandos. <span class="grad">Solo pídeselo.</span></h2>
+    <p>La IA de Esdeath conoce todo el bot. Le escribes como a una persona y ella elige el comando correcto, lo ejecuta y te responde con su carácter.</p>
+    <ul class="ticks">
+      <li>Entiende español natural, con faltas y todo</li>
+      <li>Ejecuta comandos reales: stickers, música, imágenes, rankings</li>
+      <li>Crea imágenes y edita tus fotos con IA</li>
+      <li>Se muestra «escribiendo…» mientras trabaja</li>
+    </ul>
+  </div>
+  <div class="device" data-reveal="2" aria-label="Ejemplo de conversación con Esdeath">
+    <div class="device-screen">
+      <div class="chat-head">
+        <img class="av" src="/panel/assets/bg/esdeath.jpg" alt="" width="38" height="38" loading="lazy" />
+        <div><b>Esdeath ❄</b><small>en línea</small></div>
+      </div>
+      <div class="chat">
+        <span class="msg sys">Hoy</span>
+        <div class="msg in">Esdeath, ponme una canción de Bad Bunny 🎧<small>21:04</small></div>
+        <div class="msg out">Como ordenes. Ejecutando <b>!play</b> bad bunny… 🎶<small>21:04</small></div>
+        <div class="msg out">🎵 <b>Audio listo.</b> Disfrútalo, súbdito.<small>21:04</small></div>
+        <div class="msg in">Y hazle sticker a esta foto<small>21:05</small></div>
+        <div class="msg out typing" aria-label="Esdeath está escribiendo"><i></i><i></i><i></i></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="how-title">
+  <div class="section-head" data-reveal>
+    <span class="eyebrow both">Tu propio bot</span>
+    <h2 id="how-title">Consigue un sub-bot en tres pasos</h2>
+    <p>Tu número se convierte en un bot Esdeath completo. Sin escanear QR, sin instalar nada.</p>
+  </div>
+  <ol class="steps-grid">
+    <li class="step" data-reveal><h3>Crea tu cuenta</h3><p>Con correo y contraseña<% if (typeof googleEnabled !== 'undefined' && googleEnabled) { %> o con Google<% } %>. Funciona en todos los países, Cuba incluida.</p></li>
+    <li class="step" data-reveal="2"><h3>Pide tu código</h3><p>Elige tu país, escribe el número y recibe un código de 8 caracteres al instante.</p></li>
+    <li class="step" data-reveal="3"><h3>Vincúlalo en WhatsApp</h3><p>Dispositivos vinculados → Vincular con número de teléfono. El panel detecta la conexión solo.</p></li>
+  </ol>
+  <div class="center-cta">
     <% if (user) { %>
-      <a class="btn btn-primary" href="/pair">❄ Vincular sub-bot</a>
-      <a class="btn btn-ghost" href="/dashboard">Ir al panel</a>
+      <a class="btn btn-primary btn-lg" href="/pair">Vincular ahora <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
     <% } else { %>
-      <a class="btn btn-primary" href="/register">Crear cuenta</a>
-      <a class="btn btn-gold" href="/login">Ya tengo cuenta</a>
+      <a class="btn btn-primary btn-lg" href="/register">Empezar gratis <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <a class="btn btn-ghost btn-lg" href="/login">Ya tengo cuenta</a>
     <% } %>
   </div>
 </section>
 
-<div class="features">
-  <div class="feature">
-    <div class="ico">❄</div>
-    <h3>Estilo inconfundible</h3>
-    <p>Diseño hielo y dorado. Porque tu presencia también habla por ti.</p>
+<section class="section" aria-labelledby="plans-title">
+  <div class="section-head" data-reveal>
+    <span class="eyebrow both">Rangos</span>
+    <h2 id="plans-title">Súbdito o nobleza imperial</h2>
   </div>
-  <div class="feature">
-    <div class="ico">🔒</div>
-    <h3>Cuenta segura</h3>
-    <p>Registro con correo y contraseña. Disponible también en Cuba.</p>
+  <div class="plans">
+    <div class="plan" data-reveal>
+      <span class="tag">Plan normal</span>
+      <h3>Sub-bot</h3>
+      <ul>
+        <li>Todos los comandos públicos del bot</li>
+        <li>Panel web con estado en vivo</li>
+        <li>Detener, reiniciar o desvincular cuando quieras</li>
+      </ul>
+    </div>
+    <div class="plan premium" data-reveal="2">
+      <span class="tag">Plan premium</span>
+      <h3>Sub-bot Imperial</h3>
+      <ul>
+        <li>Más cupos de sub-bots</li>
+        <li>Funciones extra y rango Imperial en el menú</li>
+        <li>Se activa con token premium o hablando con el owner</li>
+      </ul>
+    </div>
   </div>
-  <div class="feature">
-    <div class="ico">🔗</div>
-    <h3>Código de vinculación</h3>
-    <p>Pairing code de 8 caracteres. Sin QR, desde cualquier país.</p>
+</section>
+
+<section class="section cta" aria-labelledby="cta-title" data-reveal>
+  <svg class="cta-snow" aria-hidden="true"><use href="#i-snow"/></svg>
+  <h2 id="cta-title">Únete al <span class="grad">imperio</span></h2>
+  <p>Novedades, actualizaciones y sorteos primero en el canal oficial de Esdeath en WhatsApp.</p>
+  <div class="row">
+    <a class="btn btn-primary btn-lg" href="<%= CHANNEL %>" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#i-wa"/></svg> Unirme al canal</a>
+    <a class="btn btn-ghost btn-lg" href="/comandos">Explorar comandos</a>
   </div>
-  <div class="feature gold">
-    <div class="ico">👑</div>
-    <h3>Normal o Premium</h3>
-    <p>Economía ×2, gacha mejorado y cofre exclusivo en premium.</p>
-  </div>
-</div>
+</section>
 
 <%- include('partials/foot') %>

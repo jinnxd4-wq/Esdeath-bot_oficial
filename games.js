@@ -1,5 +1,5 @@
 // ── games.js ─────────────────────────────────────────────────────────────────
-// Minijuegos de Nightdrive-bot: ahorcado, tic-tac-toe, adivina el número,
+// Minijuegos de Esdeath-bot: ahorcado, tic-tac-toe, adivina el número,
 // trivia y adivina el personaje (anime).
 //
 // Sigue el mismo patrón que economy.js/cmdMath+checkMathAnswer: estado en
@@ -11,6 +11,7 @@
 
 const { logError } = require("./logger");
 const { Chess } = require("chess.js");
+const fruitGame = require("./lib/fruitGame");
 const fetch = (...args) => import("node-fetch").then(({ default: f }) => f(...args));
 
 // ── Recompensas ──────────────────────────────────────────────────────────────
@@ -44,6 +45,69 @@ function numericGameActiveIn(from) {
   if (pendingGuessNumber[from]) return "adivina el número";
   if (pendingTrivia[from]) return "trivia";
   return null;
+}
+
+// ── Identidad de jugador (v2.6.106) ───────────────────────────────────────
+// En privado, la mención del rival puede guardarse como JID de teléfono
+// (@s.whatsapp.net) mientras sus mensajes llegan como @lid (o al revés):
+// la comparación exacta `players.includes(sender)` fallaba y el bot le
+// respondía a un jugador pero al otro no (caso Nicol en tic-tac-toe).
+// Se aceptan los alias del mensaje (__senderPn, participantPn/Alt,
+// remoteJidAlt) y el mapeo LID→PN de Baileys.
+function normGameJid(jid) {
+  return String(jid || "").replace(/:[0-9]+@/, "@");
+}
+
+function senderAliasSet(msg, sender) {
+  const set = new Set();
+  const add = (j) => { if (j) set.add(normGameJid(j)); };
+  add(sender);
+  add(msg?.__senderPn);
+  add(msg?.key?.participantPn);
+  add(msg?.key?.participantAlt);
+  add(msg?.key?.remoteJidAlt);
+  return set;
+}
+
+async function isSamePlayer(sock, msg, sender, playerJid) {
+  if (!playerJid) return false;
+  const aliases = senderAliasSet(msg, sender);
+  const p = normGameJid(playerJid);
+  if (aliases.has(p)) return true;
+  try {
+    const map = sock?.signalRepository?.lidMapping;
+    if (p.endsWith("@lid")) {
+      const pn = await map?.getPNForLID?.(p);
+      if (pn && aliases.has(normGameJid(pn))) return true;
+    }
+    if (normGameJid(sender).endsWith("@lid")) {
+      const pn = await map?.getPNForLID?.(normGameJid(sender));
+      if (pn && normGameJid(pn) === p) return true;
+    }
+  } catch {}
+  return false;
+}
+
+/** Devuelve el JID guardado del jugador que envió el mensaje, o null. */
+async function resolveGamePlayer(sock, msg, sender, players) {
+  for (const p of players || []) {
+    if (p && (await isSamePlayer(sock, msg, sender, p))) return p;
+  }
+  return null;
+}
+
+/**
+ * Busca en un mapa de partidas por jugador (clave `${chat}:${jid}`) la del
+ * remitente aceptando sus alias @lid/@s.whatsapp.net. Devuelve [clave, estado].
+ */
+async function findPlayerGame(sock, msg, sender, from, map, getPlayer) {
+  const entries = map instanceof Map ? [...map.entries()] : Object.entries(map);
+  for (const [key, state] of entries) {
+    if (!key.startsWith(`${from}:`)) continue;
+    const player = getPlayer(state, key);
+    if (player && (await isSamePlayer(sock, msg, sender, player))) return [key, state];
+  }
+  return [null, null];
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -232,7 +296,7 @@ async function cmdTTT(sock, from, sender, msg, mentionedJid) {
   if (!mentionedJid) {
     return sock.sendMessage(from, { text: "Uso: *!ttt @usuario* — menciona a tu rival." }, { quoted: msg });
   }
-  if (mentionedJid === sender) {
+  if (await isSamePlayer(sock, msg, sender, mentionedJid)) {
     return sock.sendMessage(from, { text: "No puedes jugar contra ti mismo 😅" }, { quoted: msg });
   }
 
@@ -264,8 +328,9 @@ async function cmdTTT(sock, from, sender, msg, mentionedJid) {
 async function checkTTTAnswer(sock, msg, sender, from, body, economy) {
   const state = pendingTTT[from];
   if (!state) return false;
-  if (!state.players.includes(sender)) return false;
-  if (state.turn !== sender) return false;
+  const me = await resolveGamePlayer(sock, msg, sender, state.players);
+  if (!me) return false;
+  if (state.turn !== me) return false;
 
   const trimmed = (body || "").trim();
   if (!/^[1-9]$/.test(trimmed)) return false;
@@ -276,7 +341,7 @@ async function checkTTTAnswer(sock, msg, sender, from, body, economy) {
     return true;
   }
 
-  const symbol = sender === state.players[0] ? "❌" : "⭕";
+  const symbol = me === state.players[0] ? "❌" : "⭕";
   state.board[idx] = symbol;
 
   const winnerSymbol = tttWinner(state.board);
@@ -297,7 +362,7 @@ async function checkTTTAnswer(sock, msg, sender, from, body, economy) {
     return true;
   }
 
-  state.turn = state.players.find((p) => p !== sender);
+  state.turn = state.players.find((p) => p !== me);
   const turnSymbol = state.turn === state.players[0] ? "❌" : "⭕";
   await sock.sendMessage(from, {
     text: `${renderBoard(state.board)}\n\nTurno de: ${turnSymbol} @${state.turn.split("@")[0]}`,
@@ -309,7 +374,7 @@ async function checkTTTAnswer(sock, msg, sender, from, body, economy) {
 async function cmdTTTStop(sock, from, sender, msg) {
   const state = pendingTTT[from];
   if (!state) return sock.sendMessage(from, { text: "No hay ninguna partida de tic-tac-toe activa." }, { quoted: msg });
-  if (!state.players.includes(sender)) {
+  if (!(await resolveGamePlayer(sock, msg, sender, state.players))) {
     return sock.sendMessage(from, { text: "Solo los jugadores de la partida pueden cancelarla." }, { quoted: msg });
   }
   clearTimeout(state.timer);
@@ -522,6 +587,122 @@ async function checkTriviaAnswer(sock, msg, sender, from, body, economy) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════
+// ADIVINA LA FRUTA (!fruta) — sale una foto real de la fruta (Wikimedia
+// Commons), una pista o las letras revueltas; el primero en escribir el
+// nombre gana coins. El modo es aleatorio en cada ronda (foto 50%).
+// Si la foto no carga, la ronda sigue con pista (mismo fruto, nunca se
+// rompe). La respuesta debe ser EXACTAMENTE el nombre (ver findFruit en
+// lib/fruitGame.js): un mensaje normal nunca se traga por accidente.
+// ══════════════════════════════════════════════════════════════════════════
+const FRUIT_REWARD = [200, 500];
+const FRUIT_TIMEOUT_MS = 30 * 1000;
+const pendingFruit = {}; // key: chat -> { fruit, mode, timer }
+const lastFruitByChat = {}; // key: chat -> nombre (para no repetir fruta seguida)
+
+async function fetchFruitImage(url) {
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (EsdeathBot)" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+// opts es solo para tests: { fruitName, mode, timeoutMs }.
+async function cmdFruit(sock, from, msg, opts = {}) {
+  if (pendingFruit[from]) {
+    return sock.sendMessage(from, { text: "⚠️ Ya hay una fruta por adivinar en este chat. Usa *!frutastop* para cancelarla." }, { quoted: msg });
+  }
+  // La fruta se responde con palabras, como el ahorcado y adivinapj: si uno
+  // de esos ya está activo, la respuesta sería ambigua.
+  if (pendingHangman[from]) {
+    return sock.sendMessage(from, { text: "⚠️ Ya hay una partida de *ahorcado* en curso en este chat. Espera a que termine." }, { quoted: msg });
+  }
+  if (pendingGuessChar[from]) {
+    return sock.sendMessage(from, { text: "⚠️ Ya hay un personaje por adivinar en este chat. Espera a que termine." }, { quoted: msg });
+  }
+
+  const fruit = opts.fruitName
+    ? (fruitGame.FRUITS.find((f) => f.name === opts.fruitName) || fruitGame.pickFruit(lastFruitByChat[from]))
+    : fruitGame.pickFruit(lastFruitByChat[from]);
+  let mode = opts.mode || fruitGame.pickMode();
+  if (!fruitGame.FRUIT_MODES.includes(mode)) mode = "pista";
+
+  const state = { fruit, mode };
+  state.timer = setTimeout(() => {
+    if (pendingFruit[from]) {
+      delete pendingFruit[from];
+      sock.sendMessage(from, { text: `⌛ Se acabó el tiempo. La fruta era *${fruitGame.fruitDisplay(fruit)}*.` }).catch(() => {});
+    }
+  }, opts.timeoutMs || FRUIT_TIMEOUT_MS);
+  pendingFruit[from] = state;
+  lastFruitByChat[from] = fruit.name;
+
+  const footer = `\n\nEscribe el *nombre de la fruta* para ganar. ⏳ Tienes 30 segundos. Usa *!frutastop* para cancelar.`;
+  if (mode === "imagen") {
+    const img = await fetchFruitImage(fruit.image);
+    if (img) {
+      await sock.sendMessage(from, {
+        image: img,
+        caption: `🍇 *¡ADIVINA LA FRUTA!*\n\n¿Qué fruta es esta?${footer}`,
+      }, { quoted: msg });
+      return;
+    }
+    // La foto no cargó: la ronda sigue con pista (mismo fruto, nunca se rompe).
+    mode = "pista";
+    state.mode = "pista";
+  }
+  if (mode === "pista") {
+    await sock.sendMessage(from, {
+      text: `🍇 *¡ADIVINA LA FRUTA!*\n\n💡 Pista: _${fruit.clue}_\n\n¿Qué fruta es?${footer}`,
+    }, { quoted: msg });
+    return;
+  }
+  // letras
+  await sock.sendMessage(from, {
+    text: `🍇 *¡ADIVINA LA FRUTA!*\n\n🔤 Letras revueltas: \`${fruitGame.scrambleWord(fruit.name)}\`\n\nOrdénalas y dime qué fruta es.${footer}`,
+  }, { quoted: msg });
+}
+
+async function cmdFruitStop(sock, from, msg) {
+  const state = pendingFruit[from];
+  if (!state) {
+    return sock.sendMessage(from, { text: "No hay ninguna fruta por adivinar en este chat." }, { quoted: msg });
+  }
+  clearTimeout(state.timer);
+  delete pendingFruit[from];
+  await sock.sendMessage(from, { text: `🛑 Fruta cancelada. Era *${fruitGame.fruitDisplay(state.fruit)}*.` }, { quoted: msg });
+}
+
+// Devuelve true solo si el mensaje es el nombre EXACTO de la fruta de la
+// ronda (sin tildes, plural tolerante). Un acierto de otra fruta o un
+// mensaje normal NO se consume: la ronda sigue y el mensaje fluye.
+async function checkFruitAnswer(sock, msg, sender, from, body, economy) {
+  const state = pendingFruit[from];
+  if (!state) return false;
+  const guess = fruitGame.findFruit(body);
+  if (!guess || guess.name !== state.fruit.name) return false;
+
+  clearTimeout(state.timer);
+  delete pendingFruit[from];
+
+  const reward = randReward(FRUIT_REWARD);
+  grantCoins(economy, sender, reward);
+  recordWin(economy, sender, "fruta");
+  await sock.sendMessage(from, {
+    text: `✅ *¡Correcto, @${sender.split("@")[0]}!* La fruta era *${fruitGame.fruitDisplay(state.fruit)}*.\n💰 +${fmt(reward)} coins`,
+    mentions: [sender],
+  }, { quoted: msg });
+  return true;
+}
+
+// ══════════════════════════════════════════════════════════════════════════
 // ADIVINA EL PERSONAJE (!adivinapj) — reusa la misma base de personajes y
 // el mismo buscador de imágenes (AniList → Jikan → DuckDuckGo) del gacha,
 // para no depender de fuentes NSFW ni duplicar contenido.
@@ -699,7 +880,7 @@ async function cmdChess(sock, from, sender, msg, mentionedJid) {
   if (pendingChess[from]) {
     return sock.sendMessage(from, { text: "⚠️ Ya hay una partida de ajedrez en curso en este chat. Usa *!ajedrezstop* para cancelarla." }, { quoted: msg });
   }
-  if (mentionedJid === sender) {
+  if (await isSamePlayer(sock, msg, sender, mentionedJid)) {
     return sock.sendMessage(from, { text: "No puedes jugar contra ti mismo 😅" }, { quoted: msg });
   }
 
@@ -728,13 +909,14 @@ async function cmdChess(sock, from, sender, msg, mentionedJid) {
 async function checkChessAnswer(sock, msg, sender, from, body, economy) {
   const state = pendingChess[from];
   if (!state) return false;
-  if (!state.players.includes(sender)) return false;
+  const me = await resolveGamePlayer(sock, msg, sender, state.players);
+  if (!me) return false;
 
   const trimmed = (body || "").trim();
   if (!trimmed || !CHESS_MOVE_REGEX.test(trimmed)) return false;
 
   // No es su turno: se ignora en silencio (podría ser charla normal del chat).
-  if (chessTurnJid(state) !== sender) return false;
+  if (chessTurnJid(state) !== me) return false;
 
   let moveResult = null;
   try {
@@ -789,7 +971,7 @@ async function checkChessAnswer(sock, msg, sender, from, body, economy) {
 async function cmdChessStop(sock, from, sender, msg) {
   const state = pendingChess[from];
   if (!state) return sock.sendMessage(from, { text: "No hay ninguna partida de ajedrez activa en este chat." }, { quoted: msg });
-  if (!state.players.includes(sender)) {
+  if (!(await resolveGamePlayer(sock, msg, sender, state.players))) {
     return sock.sendMessage(from, { text: "Solo los jugadores de la partida pueden cancelarla." }, { quoted: msg });
   }
   clearTimeout(state.timer);
@@ -865,7 +1047,7 @@ async function cmdConnect4(sock, from, sender, msg, mentionedJid) {
   if (pendingC4[from] || pendingTTT[from]) {
     return sock.sendMessage(from, { text: "⚠️ Ya hay una partida activa en este chat. Usa *!c4stop* o *!tttstop*." }, { quoted: msg });
   }
-  if (!mentionedJid || mentionedJid === sender) {
+  if (!mentionedJid || (await isSamePlayer(sock, msg, sender, mentionedJid))) {
     return sock.sendMessage(from, { text: "Uso: *!conecta4 @usuario* — menciona a tu rival." }, { quoted: msg });
   }
   const board = emptyC4Board();
@@ -893,14 +1075,15 @@ async function cmdConnect4(sock, from, sender, msg, mentionedJid) {
 async function checkConnect4Answer(sock, msg, sender, from, body, economy) {
   const state = pendingC4[from];
   if (!state) return false;
-  if (sender !== state.p1 && sender !== state.p2) return false;
-  if (sender !== state.turn) {
+  const me = await resolveGamePlayer(sock, msg, sender, [state.p1, state.p2]);
+  if (!me) return false;
+  if (me !== state.turn) {
     await sock.sendMessage(from, { text: "⏳ No es tu turno." }, { quoted: msg });
     return true;
   }
   const col = parseInt(String(body).trim(), 10);
   if (!Number.isInteger(col) || col < 1 || col > 7) return false;
-  const row = c4Drop(state.board, col - 1, sender === state.p1 ? "p1" : "p2");
+  const row = c4Drop(state.board, col - 1, me === state.p1 ? "p1" : "p2");
   if (row < 0) {
     await sock.sendMessage(from, { text: "❌ Esa columna está llena. Elige otra." }, { quoted: msg });
     return true;
@@ -925,7 +1108,7 @@ async function checkConnect4Answer(sock, msg, sender, from, body, economy) {
     await sock.sendMessage(from, { text: `${renderC4(state.board)}\n\n🤝 Empate.` }, { quoted: msg });
     return true;
   }
-  state.turn = sender === state.p1 ? state.p2 : state.p1;
+  state.turn = me === state.p1 ? state.p2 : state.p1;
   state.timer = setTimeout(() => {
     delete pendingC4[from];
     sock.sendMessage(from, { text: "⏰ Conecta 4 cancelado por inactividad." }).catch(() => {});
@@ -944,7 +1127,7 @@ async function cmdConnect4Stop(sock, from, sender, msg) {
   if (!state) {
     return sock.sendMessage(from, { text: "No hay Conecta 4 activo." }, { quoted: msg });
   }
-  if (sender !== state.p1 && sender !== state.p2) {
+  if (!(await resolveGamePlayer(sock, msg, sender, [state.p1, state.p2]))) {
     return sock.sendMessage(from, { text: "Solo los jugadores pueden cancelar." }, { quoted: msg });
   }
   clearTimeout(state.timer);
@@ -985,12 +1168,14 @@ function renderMemory(cards, revealed, matched) {
 
 async function cmdMemory(sock, from, sender, msg) {
   const key = `${from}:${sender}`;
-  if (pendingMemory[key]) {
+  const [, existing] = await findPlayerGame(sock, msg, sender, from, pendingMemory, (s) => s.player);
+  if (existing) {
     return sock.sendMessage(from, { text: "Ya tienes una memoria activa. Usa *!memoriastop*." }, { quoted: msg });
   }
   const pairs = shuffleMem(MEMORY_EMOJIS).slice(0, 4);
   const cards = shuffleMem([...pairs, ...pairs]);
   const state = {
+    player: sender,
     cards,
     matched: new Set(),
     moves: 0,
@@ -1010,8 +1195,7 @@ async function cmdMemory(sock, from, sender, msg) {
 }
 
 async function checkMemoryAnswer(sock, msg, sender, from, body, economy) {
-  const key = `${from}:${sender}`;
-  const state = pendingMemory[key];
+  const [key, state] = await findPlayerGame(sock, msg, sender, from, pendingMemory, (s) => s.player);
   if (!state) return false;
   const parts = String(body).trim().split(/\s+/);
   if (parts.length !== 2) return false;
@@ -1063,8 +1247,7 @@ async function checkMemoryAnswer(sock, msg, sender, from, body, economy) {
 }
 
 async function cmdMemoryStop(sock, from, sender, msg) {
-  const key = `${from}:${sender}`;
-  const state = pendingMemory[key];
+  const [key, state] = await findPlayerGame(sock, msg, sender, from, pendingMemory, (s) => s.player);
   if (!state) {
     return sock.sendMessage(from, { text: "No tienes memoria activa." }, { quoted: msg });
   }
@@ -1086,6 +1269,7 @@ const GAME_LABELS = {
   chess: "♟️ Ajedrez",
   conecta4: "🔴🟡 Conecta 4",
   memoria: "🃏 Memoria",
+  fruta: "🍇 Adivina la fruta",
 };
 const GAME_KEYS = Object.keys(GAME_LABELS);
 
@@ -1129,239 +1313,16 @@ async function cmdGameStats(sock, from, sender, msg, mentionedJid, economy) {
   }, { quoted: msg });
 }
 
-// ── Akinator ─────────────────────────────────────────────────────────────────
-const AKI_REWARD = [400, 900];
-const AKI_TIMEOUT_MS = 10 * 60 * 1000;
-const akiGames = new Map();
-
-function akiKey(from, sender) {
-  return `${from}:${sender}`;
-}
-
-function clearAkiTimeout(key) {
-  const g = akiGames.get(key);
-  if (g?.timeout) clearTimeout(g.timeout);
-}
-
-function scheduleAkiTimeout(key, sock, from) {
-  clearAkiTimeout(key);
-  const g = akiGames.get(key);
-  if (!g) return;
-  g.timeout = setTimeout(async () => {
-    if (!akiGames.has(key)) return;
-    akiGames.delete(key);
-    try {
-      await sock.sendMessage(from, {
-        text: "⏳ *Akinator* cancelado por inactividad (10 min).",
-      });
-    } catch (_) {}
-  }, AKI_TIMEOUT_MS);
-}
-
-function parseAkiAnswer(text) {
-  const t = String(text || "").trim().toLowerCase()
-    .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  if (["0", "s", "si", "yes", "y", "cierto", "verdad"].includes(t)) return "y";
-  if (["1", "n", "no", "nop"].includes(t)) return "n";
-  if (["2", "idk", "nose", "no se", "ns", "dk"].includes(t)) return "idk";
-  if (["3", "p", "probablemente", "quiza", "quizas", "maybe", "talvez", "tal vez"].includes(t)) return "p";
-  if (["4", "pn", "probablemente no", "quiza no", "quizas no"].includes(t)) return "pn";
-  return null;
-}
-
-function formatAkiQuestion(aki) {
-  const prog = Math.round(Number(aki.progression) || 0);
-  const step = (Number(aki.step) || 0) + 1;
-  return (
-    `🧞 *Akinator* — pregunta ${step}\n` +
-    `📊 Progreso: *${prog}%*\n\n` +
-    `❓ ${aki.question}\n\n` +
-    `Responde:\n` +
-    `• *si* / *no* / *nose*\n` +
-    `• *probablemente* / *probablemente no*\n` +
-    `(o: 0 1 2 3 4)\n\n` +
-    `Cancela con *!akistop*`
-  );
-}
-
-async function cmdAkinator(sock, from, sender, msg) {
-  const key = akiKey(from, sender);
-  if (akiGames.has(key)) {
-    return sock.sendMessage(from, {
-      text: "❌ Ya tienes una partida de *Akinator* activa.\nResponde la pregunta o usa *!akistop*.",
-    }, { quoted: msg });
-  }
-
-  let Akinator;
-  try {
-    Akinator = require("silent-akinator-pro");
-  } catch (e) {
-    return sock.sendMessage(from, {
-      text:
-        "❌ El módulo de Akinator no está instalado.\n" +
-        "En el servidor ejecuta:\n`npm install silent-akinator-pro`",
-    }, { quoted: msg });
-  }
-
-  await sock.sendMessage(from, {
-    text: "🧞 *Akinator* iniciando… Piensa en un personaje.",
-  }, { quoted: msg });
-
-  try {
-    const aki = new Akinator({ region: "es", childMode: false });
-    await aki.start();
-    akiGames.set(key, { aki, timeout: null, awaitingConfirm: false });
-    scheduleAkiTimeout(key, sock, from);
-    await sock.sendMessage(from, { text: formatAkiQuestion(aki) }, { quoted: msg });
-  } catch (err) {
-    logError("Akinator start:", err);
-    akiGames.delete(key);
-    await sock.sendMessage(from, {
-      text: `❌ No pude conectar con Akinator.\n${String(err?.message || err).slice(0, 200)}`,
-    }, { quoted: msg });
-  }
-}
-
-async function cmdAkinatorStop(sock, from, sender, msg) {
-  const key = akiKey(from, sender);
-  if (!akiGames.has(key)) {
-    return sock.sendMessage(from, {
-      text: "❌ No tienes una partida de *Akinator* activa.",
-    }, { quoted: msg });
-  }
-  clearAkiTimeout(key);
-  akiGames.delete(key);
-  await sock.sendMessage(from, { text: "🛑 *Akinator* cancelado." }, { quoted: msg });
-}
-
-async function checkAkinatorAnswer(sock, msg, sender, from, body, economy) {
-  const key = akiKey(from, sender);
-  const game = akiGames.get(key);
-  if (!game) return false;
-
-  const text = String(body || "").trim();
-  if (/^[!#./$]/.test(text)) return false;
-
-  const ans = parseAkiAnswer(text);
-  if (ans === null && !game.awaitingConfirm) return false;
-
-  scheduleAkiTimeout(key, sock, from);
-
-  try {
-    if (game.awaitingConfirm) {
-      const conf = parseAkiAnswer(text);
-      if (conf === null) return false;
-
-      if (conf === "y" || conf === "p") {
-        clearAkiTimeout(key);
-        akiGames.delete(key);
-        try { await game.aki.choice(); } catch (_) {}
-
-        let reward = 0;
-        if (economy) {
-          try {
-            const db = economy.loadEconomy();
-            const user = economy.getEcoUser(db, sender);
-            reward = randReward(AKI_REWARD);
-            user.wallet = (user.wallet || 0) + reward;
-            economy.saveEconomy(db);
-          } catch (_) {}
-        }
-
-        await sock.sendMessage(from, {
-          text:
-            `🎉 *¡Akinator acertó!*\n` +
-            `Era *${game.aki.guess?.name || "¿?"}*\n` +
-            (game.aki.guess?.description ? `_${game.aki.guess.description}_\n` : "") +
-            (reward ? `\n💰 +*${fmt(reward)}* coins` : ""),
-        }, { quoted: msg });
-        return true;
-      }
-
-      if (conf === "n" || conf === "pn" || conf === "idk") {
-        game.awaitingConfirm = false;
-        try {
-          await game.aki.exclude();
-        } catch (e) {
-          logError("Akinator exclude:", e);
-        }
-        if (game.aki.finished || game.aki.guessed) {
-          if (game.aki.guessed && game.aki.guess) {
-            game.awaitingConfirm = true;
-            await sock.sendMessage(from, {
-              text:
-                `🧞 ¿Es *${game.aki.guess.name}*?\n` +
-                (game.aki.guess.description ? `_${game.aki.guess.description}_\n\n` : "\n") +
-                `Responde *si* o *no*`,
-            }, { quoted: msg });
-            return true;
-          }
-          clearAkiTimeout(key);
-          akiGames.delete(key);
-          await sock.sendMessage(from, {
-            text: "🧞 Me rindo… ¡eres demasiado bueno! Usa *!akinator* para otra ronda.",
-          }, { quoted: msg });
-          return true;
-        }
-        await sock.sendMessage(from, { text: formatAkiQuestion(game.aki) }, { quoted: msg });
-        return true;
-      }
-      return false;
-    }
-
-    if (ans === null) return false;
-    await game.aki.answer(ans);
-
-    if (game.aki.guessed && game.aki.guess) {
-      game.awaitingConfirm = true;
-      const img = game.aki.guess.absolute_picture_path || game.aki.guess.picture || null;
-      const caption =
-        `🧞 Creo que es…\n\n` +
-        `*${game.aki.guess.name}*\n` +
-        (game.aki.guess.description ? `_${game.aki.guess.description}_\n\n` : "\n") +
-        `¿Acerté? Responde *si* o *no*`;
-      if (img) {
-        try {
-          await sock.sendMessage(from, { image: { url: img }, caption }, { quoted: msg });
-          return true;
-        } catch (_) {}
-      }
-      await sock.sendMessage(from, { text: caption }, { quoted: msg });
-      return true;
-    }
-
-    if (game.aki.finished) {
-      clearAkiTimeout(key);
-      akiGames.delete(key);
-      await sock.sendMessage(from, {
-        text: "🧞 Fin de la partida. Usa *!akinator* para jugar de nuevo.",
-      }, { quoted: msg });
-      return true;
-    }
-
-    await sock.sendMessage(from, { text: formatAkiQuestion(game.aki) }, { quoted: msg });
-    return true;
-  } catch (err) {
-    logError("Akinator answer:", err);
-    clearAkiTimeout(key);
-    akiGames.delete(key);
-    await sock.sendMessage(from, {
-      text: `❌ Error en Akinator: ${String(err?.message || err).slice(0, 200)}\nPartida cancelada.`,
-    }, { quoted: msg });
-    return true;
-  }
-}
-
 // Checker maestro: se llama UNA vez desde main.js con el mensaje entrante y
 // prueba cada juego pendiente en orden. Devuelve true si algún juego
 // consumió el mensaje (para que main.js no siga procesándolo como comando).
 async function checkGameAnswers(sock, msg, sender, from, body, economy) {
-  if (await checkAkinatorAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkHangmanAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkTTTAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkGuessNumberAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkTriviaAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkGuessCharAnswer(sock, msg, sender, from, body, economy)) return true;
+  if (await checkFruitAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkChessAnswer(sock, msg, sender, from, body, economy)) return true;
   if (await checkConnect4Answer(sock, msg, sender, from, body, economy)) return true;
   if (await checkMemoryAnswer(sock, msg, sender, from, body, economy)) return true;
@@ -1373,11 +1334,11 @@ module.exports = {
   cmdTTT, cmdTTTStop,
   cmdGuessNumber, cmdGuessNumberStop,
   cmdTrivia,
+  cmdFruit, cmdFruitStop,
   cmdGuessChar, cmdGuessCharStop,
   cmdChess, cmdChessStop,
   cmdConnect4, cmdConnect4Stop,
   cmdMemory, cmdMemoryStop,
   cmdGameStats,
-  cmdAkinator, cmdAkinatorStop,
   checkGameAnswers,
 };

@@ -1,5 +1,5 @@
 // ── economy.js ────────────────────────────────────────────────────────────────
-// Sistema de economía para Nightdrive-bot
+// Sistema de economía para Esdeath-bot
 // Almacenamiento: JSON local en ./data/economy.json
 
 const fs   = require("fs");
@@ -42,14 +42,33 @@ function loadDB() {
   return _dbCache;
 }
 
+// RENDIMIENTO: escrituras agrupadas (máx. 1 cada 2 s) en vez de una por cambio.
+const _ecoSaver = require("./lib/debouncedSave").createDebouncedSaver(DATA_PATH, { label: "economy.json" });
 function saveDB(db) {
   _dbCache = db;
-  _writeQueue = _writeQueue
-    .then(() => fs.promises.writeFile(DATA_PATH, JSON.stringify(db, null, 2)))
-    .catch((err) => console.error("economy.js: error guardando economy.json →", err?.message || err));
+  _ecoSaver.schedule(db);
 }
 
+function resolveUserId(db, userId) {
+  const aliases = db.__aliases || {};
+  return aliases[userId] || userId;
+}
+function registerAlias(db, alias, canonical) {
+  if (!alias || !canonical || alias === canonical) return;
+  if (!db.__aliases) db.__aliases = {};
+  db.__aliases[alias] = canonical;
+  // Fusiona saldo fantasma creado bajo el alias (@lid) en la cuenta real.
+  if (db[alias] && db[canonical] && db[alias] !== db[canonical]) {
+    db[canonical].wallet = (db[canonical].wallet || 0) + (db[alias].wallet || 0);
+    db[canonical].bank = (db[canonical].bank || 0) + (db[alias].bank || 0);
+    delete db[alias];
+  } else if (db[alias] && !db[canonical]) {
+    db[canonical] = db[alias];
+    delete db[alias];
+  }
+}
 function getUser(db, userId) {
+  userId = resolveUserId(db, userId);
   if (!db[userId]) {
     db[userId] = {
       wallet:    0,
@@ -81,9 +100,17 @@ function getUser(db, userId) {
       creditScore: 100,     // 0-100, afecta límite de préstamo
       loansPaid: 0,
       loansDefaulted: 0,
-      business: null,       // { type, level, lastCollect, totalEarned }
+      business: null,       // legacy 1 negocio (migrado a businesses[])
+      businesses: [],       // [{ type, level, lastCollect, totalEarned }]
       lastInvest: 0,
       pendingDuel: null,    // { from, amount, expires }
+      // ── Stats / progresión (v2) ──
+      totalEarned: 0,
+      totalSpent: 0,
+      worksDone: 0,
+      dailiesClaimed: 0,
+      bestStreak: 0,
+      lastJob: null,
     };
   }
   const u = db[userId];
@@ -93,9 +120,27 @@ function getUser(db, userId) {
   if (u.loansPaid === undefined) u.loansPaid = 0;
   if (u.loansDefaulted === undefined) u.loansDefaulted = 0;
   if (u.business === undefined) u.business = null;
+  if (!Array.isArray(u.businesses)) {
+    u.businesses = [];
+    // Migrar el negocio único antiguo
+    if (u.business && u.business.type) {
+      u.businesses.push({
+        type: u.business.type,
+        level: u.business.level || 1,
+        lastCollect: u.business.lastCollect || Date.now(),
+        totalEarned: u.business.totalEarned || 0,
+      });
+    }
+  }
   if (u.lastInvest === undefined) u.lastInvest = 0;
   if (u.pendingDuel === undefined) u.pendingDuel = null;
   if (!u.inventory) u.inventory = {};
+  if (u.totalEarned === undefined) u.totalEarned = 0;
+  if (u.totalSpent === undefined) u.totalSpent = 0;
+  if (u.worksDone === undefined) u.worksDone = 0;
+  if (u.dailiesClaimed === undefined) u.dailiesClaimed = 0;
+  if (u.bestStreak === undefined) u.bestStreak = u.streak || 0;
+  if (u.lastJob === undefined) u.lastJob = null;
   return u;
 }
 
@@ -119,6 +164,8 @@ const PREMIUM = {
   loanLimitMult: 1.25,   // +25% de límite de crédito
   businessIncomeMult: 1.25, // negocios producen +25%
   businessCapHours: 72,  // acumulación máxima de negocio: 72h (normal: 48h)
+  businessMaxSlots: 4,   // slots de negocios (normal: 2)
+  businessMaxLevel: 5,   // nivel máximo de mejora de negocio
   investWinChance: 0.55, // !invertir: prob. de ganancia (normal: 0.45)
   investPartialUntil: 0.92, // !invertir: límite de "recuperación parcial" (normal: 0.85)
   interestDailyRate: 0.015, // !interes: 1.5% diario sobre el banco
@@ -170,6 +217,116 @@ function applyCoinBoost(user, amount) {
   return { amount: boosted ? amount * 2 : amount, boosted };
 }
 
+/** Multiplicador de evento global (db.__global). */
+function applyGlobalEvent(db, amount) {
+  try {
+    const g = db && db.__global;
+    if (g && g.until > Date.now() && Number(g.rewardMult) > 1) {
+      return {
+        amount: Math.floor(amount * Number(g.rewardMult)),
+        event: true,
+        label: g.label || ("x" + g.rewardMult),
+        mult: Number(g.rewardMult),
+      };
+    }
+  } catch (_) {}
+  return { amount, event: false, label: null, mult: 1 };
+}
+
+function creditWallet(user, amount) {
+  const n = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!n) return 0;
+  user.wallet = (user.wallet || 0) + n;
+  user.totalEarned = (user.totalEarned || 0) + n;
+  return n;
+}
+
+function debitWallet(user, amount) {
+  const n = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!n) return 0;
+  user.wallet = Math.max(0, (user.wallet || 0) - n);
+  user.totalSpent = (user.totalSpent || 0) + n;
+  return n;
+}
+
+/** Trabajos por rango de experiencia (worksDone). */
+const JOB_TIERS = [
+  {
+    minWorks: 0,
+    jobs: [
+      { name: "repartidor", min: 80, max: 160 },
+      { name: "cajero", min: 90, max: 180 },
+      { name: "ayudante de cocina", min: 100, max: 200 },
+      { name: "limpiador", min: 70, max: 150 },
+    ],
+  },
+  {
+    minWorks: 15,
+    jobs: [
+      { name: "programador junior", min: 140, max: 260 },
+      { name: "mecánico", min: 130, max: 250 },
+      { name: "cocinero", min: 120, max: 240 },
+      { name: "electricista", min: 150, max: 280 },
+    ],
+  },
+  {
+    minWorks: 40,
+    jobs: [
+      { name: "programador", min: 180, max: 340 },
+      { name: "diseñador", min: 170, max: 320 },
+      { name: "médico", min: 200, max: 360 },
+      { name: "piloto", min: 190, max: 350 },
+    ],
+  },
+  {
+    minWorks: 80,
+    jobs: [
+      { name: "ingeniero senior", min: 240, max: 420 },
+      { name: "cirujano", min: 250, max: 450 },
+      { name: "arquitecto", min: 230, max: 400 },
+      { name: "consultor", min: 260, max: 480 },
+    ],
+  },
+];
+
+function pickJob(user) {
+  const works = user.worksDone || 0;
+  let tier = JOB_TIERS[0];
+  for (const t of JOB_TIERS) {
+    if (works >= t.minWorks) tier = t;
+  }
+  const job = tier.jobs[Math.floor(Math.random() * tier.jobs.length)];
+  const pay = Math.floor(Math.random() * (job.max - job.min + 1)) + job.min;
+  return { name: job.name, pay, tierMin: tier.minWorks };
+}
+
+/** Bonus de racha daily: hitos 7 / 14 / 30. */
+function dailyStreakMilestone(streak) {
+  if (streak >= 30 && streak % 30 === 0) return { bonus: 2500, label: "🏅 Hito 30 días" };
+  if (streak >= 14 && streak % 14 === 0) return { bonus: 1200, label: "🥈 Hito 14 días" };
+  if (streak >= 7 && streak % 7 === 0) return { bonus: 600, label: "🥉 Hito 7 días" };
+  return { bonus: 0, label: null };
+}
+
+/** Comisión en transferencias grandes (sumidero anti-inflación). */
+function transferFee(amount) {
+  if (amount < 1000) return 0;
+  // 1.5% con tope 5000
+  return Math.min(5000, Math.floor(amount * 0.015));
+}
+
+/** Título de riqueza según patrimonio (wallet+bank). */
+function wealthRank(total) {
+  const t = Number(total) || 0;
+  if (t >= 5_000_000) return { title: "Emperatriz del Imperio", emoji: "👑" };
+  if (t >= 1_000_000) return { title: "General de Hielo", emoji: "❄️" };
+  if (t >= 250_000) return { title: "Comandante", emoji: "⚔️" };
+  if (t >= 50_000) return { title: "Oficial", emoji: "🛡️" };
+  if (t >= 10_000) return { title: "Soldado", emoji: "🗡️" };
+  if (t >= 1_000) return { title: "Recluta", emoji: "🧊" };
+  return { title: "Civil", emoji: "👤" };
+}
+
 function fmtTime(secs) {
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
@@ -191,15 +348,30 @@ const SHOP_ITEMS = {
     desc: "Se consume solo la próxima vez que alguien te use !steal contra ti, cancelando el robo.",
     type: "consumable",
   },
+  mega_shield: {
+    id: "mega_shield", name: "🛡️🛡️ Mega escudo", price: 1400,
+    desc: "Cancela los próximos 3 robos (!steal). Se gasta 1 por intento fallido del ladrón.",
+    type: "consumable",
+  },
   luck_charm: {
     id: "luck_charm", name: "🍀 Amuleto de suerte", price: 800,
-    desc: "+15% de probabilidad de éxito en exploraciones (aventura/mazmorra/cazar/pescar/minar) durante 1 hora.",
+    desc: "+15% de probabilidad de éxito en exploraciones durante 1 hora.",
     type: "buff", buffField: "luckyUntil", durationMs: 3600000,
+  },
+  luck_charm_plus: {
+    id: "luck_charm_plus", name: "🍀 Amuleto de suerte+", price: 1800,
+    desc: "+15% éxito en exploraciones durante 3 horas.",
+    type: "buff", buffField: "luckyUntil", durationMs: 10800000,
   },
   coin_boost: {
     id: "coin_boost", name: "⚡ Booster de coins", price: 600,
-    desc: "Duplica las coins que ganes en !work, !daily, !crime y exploraciones durante 1 hora.",
+    desc: "Duplica las coins de !work, !daily, !crime y exploraciones durante 1 hora.",
     type: "buff", buffField: "coinBoostUntil", durationMs: 3600000,
+  },
+  coin_boost_plus: {
+    id: "coin_boost_plus", name: "⚡ Booster de coins+", price: 1500,
+    desc: "Duplica recompensas de economía durante 3 horas.",
+    type: "buff", buffField: "coinBoostUntil", durationMs: 10800000,
   },
 };
 
@@ -238,7 +410,7 @@ async function cmdBuyItem(sock, from, sender, itemIdArg, qtyArg) {
     });
   }
 
-  user.wallet -= cost;
+  debitWallet(user, cost);
   if (item.type === "buff") {
     const now = Date.now();
     const base = user[item.buffField] > now ? user[item.buffField] : now;
@@ -280,11 +452,22 @@ async function cmdInventory(sock, from, sender, mentionedJid) {
   });
 }
 
+// v2.6.51 · Alias en español para !usar (el "Uso:" que veían los usuarios
+// venía de escribir el nombre en español: "pocion" no existía como ítem).
+const USE_ALIASES = {
+  pocion: "potion",
+  "poción": "potion",
+  escudo: "shield",
+  megaescudo: "mega_shield",
+  "mega-escudo": "mega_shield",
+};
+
 async function cmdUseItem(sock, from, sender, itemIdArg) {
-  const id = (itemIdArg || "").toLowerCase();
+  const raw = (itemIdArg || "").trim().toLowerCase();
+  const id = USE_ALIASES[raw] || raw;
   const item = SHOP_ITEMS[id];
   if (!item || item.type !== "consumable") {
-    return sock.sendMessage(from, { text: `Uso: *!usar <potion|shield>*` });
+    return sock.sendMessage(from, { text: `Uso: *!usar <potion|shield|mega_shield>*\n\nÍtems usables: 🧪 potion (pocion), 🛡️ shield (escudo), 🛡️🛡️ mega_shield (megaescudo).` });
   }
 
   const db   = loadDB();
@@ -310,6 +493,16 @@ async function cmdUseItem(sock, from, sender, itemIdArg) {
       text: `🛡️ El escudo se activa solo automáticamente la próxima vez que intenten robarte con *!steal*. No hace falta usarlo a mano.`,
     });
   }
+
+  // v2.6.51 · Antes no había rama para mega_shield: el comando terminaba
+  // en silencio, sin mensaje y sin gastar nada. Como el escudo, se activa
+  // solo cuando intentan robarte (economy.js:1178-1182 lo gasta 1 por
+  // intento); usarlo a mano NO lo gasta, solo confirma que está activo.
+  if (id === "mega_shield") {
+    return sock.sendMessage(from, {
+      text: `🛡️🛡️ El mega escudo ya está activo: cancela solo los próximos robos con *!steal* (se gasta 1 por intento). Tienes *${user.inventory.mega_shield}*. No hace falta usarlo a mano.`,
+    });
+  }
 }
 
 // ── Comandos ──────────────────────────────────────────────────────────────────
@@ -322,12 +515,36 @@ async function cmdBalance(sock, from, sender, mentionedJid) {
   saveDB(db);
 
   const tag = `@${target.split("@")[0]}`;
+  let eventLine = "";
+  try {
+    const g = db.__global;
+    if (g && g.until > Date.now() && Number(g.rewardMult) > 1) {
+      const left = Math.max(0, Math.floor((g.until - Date.now()) / 1000));
+      eventLine = `\n🎉 Evento: *${g.label || ("x" + g.rewardMult)}* · queda ${fmtTime(left)}`;
+    }
+  } catch (_) {}
+
+  const total = (user.wallet || 0) + (user.bank || 0);
+  const rank = wealthRank(total);
+  const jobLine = user.lastJob ? `\n┊ Último trabajo › *${user.lastJob}*` : "";
+
   await sock.sendMessage(from, {
     text:
-      `💰 *Balance de ${tag}*\n\n` +
-      `👛 Billetera: *${fmt(user.wallet)} coins*\n` +
-      `🏦 Banco:     *${fmt(user.bank)} coins*\n` +
-      `📊 Total:     *${fmt(user.wallet + user.bank)} coins*`,
+      `╔══ ❄ *ECONOMÍA* ══╗\n` +
+      `┊ 💰 Balance de ${tag}\n` +
+      `┊ ${rank.emoji} Rango › *${rank.title}*\n` +
+      `╟──────────────\n` +
+      `┊ 👛 Billetera › *${fmt(user.wallet)}*\n` +
+      `┊ 🏦 Banco › *${fmt(user.bank)}*\n` +
+      `┊ 📊 Patrimonio › *${fmt(total)}*\n` +
+      `╟──────────────\n` +
+      `┊ 📈 Ganado › *${fmt(user.totalEarned || 0)}*\n` +
+      `┊ 📉 Gastado › *${fmt(user.totalSpent || 0)}*\n` +
+      `┊ 💼 Trabajos › *${user.worksDone || 0}*\n` +
+      `┊ 🔥 Racha › *${user.streak || 0}* (mejor *${user.bestStreak || 0}*)` +
+      jobLine +
+      eventLine +
+      `\n╚══ ❄ ══════════╝`,
     mentions: [target],
   });
 }
@@ -350,22 +567,29 @@ async function cmdDaily(sock, from, sender) {
 
   const base   = Math.floor(Math.random() * 500) + 300; // 300-800
   const bonus  = Math.min((user.streak - 1) * 25, 500); // +25 por día de racha, tope 500
-  let { amount: reward, boosted } = applyCoinBoost(user, base + bonus);
+  const mile   = dailyStreakMilestone(user.streak);
+  let { amount: reward, boosted } = applyCoinBoost(user, base + bonus + mile.bonus);
   const prem = applyPremiumReward(reward, sock);
   reward = prem.amount;
-  user.wallet   += reward;
+  const glo = applyGlobalEvent(db, reward);
+  reward = glo.amount;
+  creditWallet(user, reward);
   user.lastDaily = Date.now();
+  user.dailiesClaimed = (user.dailiesClaimed || 0) + 1;
+  if ((user.streak || 0) > (user.bestStreak || 0)) user.bestStreak = user.streak;
   saveDB(db);
 
   const extras = [
     boosted ? "x2 boost" : null,
     prem.premium ? premiumMultLabel() : null,
+    glo.event ? ("evento " + glo.label) : null,
+    mile.bonus ? mile.label : null,
   ].filter(Boolean).join(" + ");
 
   await sock.sendMessage(from, {
     text:
-      `🎁 *Daily reclamado!*${premiumTag(sock)}\nRecibiste *+${fmt(reward)} coins*${extras ? ` (${extras})` : ""} (base ${fmt(base)} + racha ${fmt(bonus)}).\n` +
-      `🔥 Racha: *${user.streak} día${user.streak === 1 ? "" : "s"}*\n` +
+      `🎁 *Daily reclamado!*${premiumTag(sock)}\nRecibiste *+${fmt(reward)} coins*${extras ? ` (${extras})` : ""} (base ${fmt(base)} + racha ${fmt(bonus)}${mile.bonus ? ` + hito ${fmt(mile.bonus)}` : ""}).\n` +
+      `🔥 Racha: *${user.streak} día${user.streak === 1 ? "" : "s"}* · Mejor: *${user.bestStreak || user.streak}*\n` +
       `💰 Billetera: *${fmt(user.wallet)} coins*`,
   });
 }
@@ -381,25 +605,34 @@ async function cmdWork(sock, from, sender) {
     });
   }
 
-  const jobs = [
-    "programador", "carpintero", "cocinero", "médico",
-    "electricista", "piloto", "diseñador", "mecánico",
-  ];
-  const job    = jobs[Math.floor(Math.random() * jobs.length)];
-  let { amount: reward, boosted } = applyCoinBoost(user, Math.floor(Math.random() * 200) + 100); // 100-300
+  const picked = pickJob(user);
+  let { amount: reward, boosted } = applyCoinBoost(user, picked.pay);
   const prem = applyPremiumReward(reward, sock);
   reward = prem.amount;
-  user.wallet  += reward;
+  const glo = applyGlobalEvent(db, reward);
+  reward = glo.amount;
+  creditWallet(user, reward);
   user.lastWork = Date.now();
+  user.worksDone = (user.worksDone || 0) + 1;
+  user.lastJob = picked.name;
   saveDB(db);
+
+  const nextTier = JOB_TIERS.find((t) => t.minWorks > (user.worksDone || 0));
+  const progress = nextTier
+    ? ` · Próximo rango en *${nextTier.minWorks - user.worksDone}* trabajos`
+    : " · Rango máximo";
 
   const extras = [
     boosted ? "x2 boost" : null,
     prem.premium ? premiumMultLabel() : null,
+    glo.event ? ("evento " + glo.label) : null,
   ].filter(Boolean).join(" + ");
 
   await sock.sendMessage(from, {
-    text: `💼 Trabajaste como *${job}* y ganaste *+${fmt(reward)} coins*${extras ? ` (${extras})` : ""}${premiumTag(sock)}.\n💰 Billetera: *${fmt(user.wallet)} coins*`,
+    text:
+      `💼 Trabajaste como *${picked.name}* y ganaste *+${fmt(reward)} coins*${extras ? ` (${extras})` : ""}${premiumTag(sock)}.\n` +
+      `📊 Trabajos hechos: *${user.worksDone}*${progress}\n` +
+      `💰 Billetera: *${fmt(user.wallet)} coins*`,
   });
 }
 
@@ -430,7 +663,9 @@ async function cmdCrime(sock, from, sender) {
     let { amount: reward, boosted } = applyCoinBoost(user, Math.floor(Math.random() * 600) + 200);
     const prem = applyPremiumReward(reward, sock);
     reward = prem.amount;
-    user.wallet += reward;
+    const glo = applyGlobalEvent(db, reward);
+    reward = glo.amount;
+    creditWallet(user, reward);
     saveDB(db);
     const crime = crimes[Math.floor(Math.random() * crimes.length)];
     const extras = [
@@ -612,7 +847,7 @@ async function cmdPremiumChest(sock, from, sender, msg) {
 }
 
 async function cmdCasino(sock, from, sender, amountArg) {
-  const amount = parseInt(amountArg);
+  const amount = parseAmount(amountArg, getUser(loadDB(), sender).wallet);
   if (!amountArg || isNaN(amount) || amount <= 0) {
     return sock.sendMessage(from, { text: `Uso: *!casino <cantidad>*` });
   }
@@ -665,7 +900,7 @@ async function cmdPPT(sock, from, sender, choiceArg, amountArg) {
 
   const db   = loadDB();
   const user = getUser(db, sender);
-  const amount = parseInt(amountArg) || 0;
+  const amount = parseAmount(amountArg, user.wallet) || 0;
   if (amount > 0 && amount > user.wallet) {
     return sock.sendMessage(from, {
       text: `❌ No tienes suficientes coins para apostar.\n💰 Billetera: *${fmt(user.wallet)} coins*`,
@@ -699,6 +934,17 @@ async function cmdPPT(sock, from, sender, choiceArg, amountArg) {
   });
 }
 
+// Cantidades como las escribe la gente: 500, 1.000, 1k, 2.5m, all/todo, mitad.
+function parseAmount(raw, max = 0) {
+  const t = String(raw ?? "").trim().toLowerCase();
+  if (t === "all" || t === "todo") return Math.floor(max);
+  if (t === "mitad" || t === "half") return Math.floor(max / 2);
+  const unit = t.match(/^(\d+(?:[.,]\d+)?)\s*([km])$/);
+  if (unit) return Math.floor(Number(unit[1].replace(",", ".")) * (unit[2] === "k" ? 1e3 : 1e6));
+  if (/^\d{1,3}([.,]\d{3})+$/.test(t) || /^\d+$/.test(t)) return Number(t.replace(/[.,]/g, ""));
+  return NaN;
+}
+
 async function cmdDeposit(sock, from, sender, amountArg) {
   const db   = loadDB();
   const user = getUser(db, sender);
@@ -707,12 +953,7 @@ async function cmdDeposit(sock, from, sender, amountArg) {
     return sock.sendMessage(from, { text: `Uso: *!deposit [cantidad | all]*` });
   }
 
-  let amount;
-  if (amountArg.toLowerCase() === "all") {
-    amount = user.wallet;
-  } else {
-    amount = parseInt(amountArg);
-  }
+  const amount = parseAmount(amountArg, user.wallet);
 
   if (isNaN(amount) || amount <= 0) {
     return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
@@ -743,12 +984,7 @@ async function cmdWithdraw(sock, from, sender, amountArg) {
     return sock.sendMessage(from, { text: `Uso: *!withdraw [cantidad | all]*` });
   }
 
-  let amount;
-  if (amountArg.toLowerCase() === "all") {
-    amount = user.bank;
-  } else {
-    amount = parseInt(amountArg);
-  }
+  const amount = parseAmount(amountArg, user.bank);
 
   if (isNaN(amount) || amount <= 0) {
     return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
@@ -836,37 +1072,51 @@ async function cmdResetUserMoney(sock, from, sender, mentionedJid) {
   });
 }
 
-async function cmdGiveCoins(sock, from, sender, mentionedJid, amountArg) {
+async function cmdGiveCoins(sock, from, sender, mentionedJid, amountArg, aliases = {}) {
   if (!mentionedJid) {
-    return sock.sendMessage(from, { text: `Uso: *!pay @usuario [cantidad]*` });
+    return sock.sendMessage(from, { text: `Uso: *!pay @usuario [cantidad]* o cita su mensaje + *!pay [cantidad]*` });
   }
   if (mentionedJid === sender) {
     return sock.sendMessage(from, { text: "❌ No puedes darte coins a ti mismo." });
   }
 
-  const amount = parseInt(amountArg);
+  // En !pay, «all» descuenta también la comisión.
+  const wallet = getUser(loadDB(), sender).wallet || 0;
+  let amount = parseAmount(amountArg, wallet);
+  while (/^(all|todo)$/i.test(String(amountArg)) && amount > 0 && amount + transferFee(amount) > wallet) {
+    amount = wallet - transferFee(amount);
+  }
   if (isNaN(amount) || amount <= 0) {
     return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
   }
 
   const db     = loadDB();
+  registerAlias(db, aliases.senderAlias, sender);
+  registerAlias(db, aliases.targetAlias, mentionedJid);
   const giver  = getUser(db, sender);
   const receiver = getUser(db, mentionedJid);
 
-  if (amount > giver.wallet) {
+  const fee = transferFee(amount);
+  const totalDebit = amount + fee;
+  if (totalDebit > giver.wallet) {
     return sock.sendMessage(from, {
-      text: `❌ No tienes suficientes coins.\n💰 Billetera: *${fmt(giver.wallet)} coins*`,
+      text:
+        `❌ No tienes suficientes coins.` +
+        (fee ? `\n(Transferencia *${fmt(amount)}* + comisión *${fmt(fee)}* = *${fmt(totalDebit)}*)` : "") +
+        `\n💰 Billetera: *${fmt(giver.wallet)} coins*`,
     });
   }
 
-  giver.wallet    -= amount;
-  receiver.wallet += amount;
+  debitWallet(giver, totalDebit);
+  creditWallet(receiver, amount);
+  // la comisión se destruye (anti-inflación)
   saveDB(db);
 
   await sock.sendMessage(from, {
     text:
-      `💸 @${sender.split("@")[0]} le dio *${fmt(amount)} coins* a @${mentionedJid.split("@")[0]}.\n` +
-      `💰 Tu billetera: *${fmt(giver.wallet)} coins*`,
+      `💸 @${sender.split("@")[0]} le dio *${fmt(amount)} coins* a @${mentionedJid.split("@")[0]}.` +
+      (fee ? `\n📉 Comisión del banco: *${fmt(fee)} coins* (1.5% en envíos ≥1000, tope 5000)` : "") +
+      `\n💰 Tu billetera: *${fmt(giver.wallet)} coins*`,
     mentions: [sender, mentionedJid],
   });
 }
@@ -881,13 +1131,13 @@ async function cmdCoinFlip(sock, from, sender, amountArg, sideArg) {
     return sock.sendMessage(from, { text: "❌ Elige *cara* o *cruz*." });
   }
 
-  const amount = parseInt(amountArg);
+  const db   = loadDB();
+  const user = getUser(db, sender);
+  const amount = parseAmount(amountArg, user.wallet);
   if (isNaN(amount) || amount <= 0) {
     return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
   }
 
-  const db   = loadDB();
-  const user = getUser(db, sender);
 
   if (amount > user.wallet) {
     return sock.sendMessage(from, {
@@ -917,23 +1167,96 @@ async function cmdCoinFlip(sock, from, sender, amountArg, sideArg) {
   });
 }
 
-async function cmdRoulette(sock, from, sender, colorArg, amountArg) {
-  if (!colorArg || !amountArg) {
-    return sock.sendMessage(from, { text: `Uso: *!roulette [red/black] [cantidad]*` });
-  }
+// ── Ruleta europea (v2.6.144, reporte de Two_Time: «sale el 0 muy seguido») ──
+// Auditoría: el RNG ya era uniforme 0-36 (Math.floor(Math.random()*37)),
+// o sea el 0 salía 1/37 ≈ 2,7% como en la ruleta real; no había peso
+// extra. Lo que sí estaba mal era el color: se pintaba por paridad
+// (par=negro, impar=rojo), que no coincide con la ruleta real. Ahora
+// colores reales, y se puede apostar a más cosas que rojo/negro:
+// par/impar, bajo/alto, docenas, columnas, verde y número exacto.
+// Pagos estándar: sencillas 1:1, docenas/columnas 2:1, número 35:1.
+// Con 0 pierden todas las apuestas sencillas, como en la ruleta real.
+const ROULETTE_RED = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
 
-  const color = colorArg.toLowerCase();
-  if (!["red", "black", "rojo", "negro"].includes(color)) {
-    return sock.sendMessage(from, { text: "❌ Elige *red/rojo* o *black/negro*." });
-  }
+function rouletteColor(number) {
+  if (number === 0) return "green";
+  return ROULETTE_RED.has(number) ? "red" : "black";
+}
 
-  const amount = parseInt(amountArg);
-  if (isNaN(amount) || amount <= 0) {
-    return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
+function spinRoulette() {
+  return Math.floor(Math.random() * 37); // 0-36 uniforme, 0 = 1/37
+}
+
+// Devuelve { label, profit } si la apuesta es válida (profit = multiplicador
+// de ganancia neta), o null si la opción no existe. won se calcula aparte.
+function parseRouletteBet(raw) {
+  const bet = String(raw || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const simple = {
+    red: ["rojo 🔴", (n) => rouletteColor(n) === "red"],
+    rojo: ["rojo 🔴", (n) => rouletteColor(n) === "red"],
+    black: ["negro ⚫", (n) => rouletteColor(n) === "black"],
+    negro: ["negro ⚫", (n) => rouletteColor(n) === "black"],
+    par: ["par", (n) => n !== 0 && n % 2 === 0],
+    even: ["par", (n) => n !== 0 && n % 2 === 0],
+    impar: ["impar", (n) => n % 2 === 1],
+    odd: ["impar", (n) => n % 2 === 1],
+    bajo: ["bajo (1-18)", (n) => n >= 1 && n <= 18],
+    low: ["bajo (1-18)", (n) => n >= 1 && n <= 18],
+    alto: ["alto (19-36)", (n) => n >= 19 && n <= 36],
+    high: ["alto (19-36)", (n) => n >= 19 && n <= 36],
+  };
+  if (simple[bet]) return { label: simple[bet][0], profit: 1, wins: simple[bet][1] };
+  const dozen = bet.match(/^(?:docena|dozen)([123])$/);
+  if (dozen) {
+    const d = Number(dozen[1]);
+    return { label: `docena ${d}`, profit: 2, wins: (n) => n >= (d - 1) * 12 + 1 && n <= d * 12 };
+  }
+  const column = bet.match(/^(?:columna|column)([123])$/);
+  if (column) {
+    const c = Number(column[1]);
+    return { label: `columna ${c}`, profit: 2, wins: (n) => n !== 0 && ((n - 1) % 3) + 1 === c };
+  }
+  if (bet === "verde" || bet === "green" || bet === "0") {
+    return { label: "verde 0 🟢", profit: 35, wins: (n) => n === 0 };
+  }
+  if (/^\d{1,2}$/.test(bet)) {
+    const target = Number(bet);
+    if (target >= 0 && target <= 36) {
+      return { label: `número ${target}`, profit: 35, wins: (n) => n === target };
+    }
+  }
+  return null;
+}
+
+async function cmdRoulette(sock, from, sender, betArg, amountArg) {
+  // Acepta «!roulette rojo 500» y también «!roulette 500 rojo».
+  let betRaw = betArg;
+  let amountRaw = amountArg;
+  if (betArg !== undefined && amountArg !== undefined &&
+      parseAmount(betArg) > 36 && parseRouletteBet(amountArg)) {
+    betRaw = amountArg;
+    amountRaw = betArg;
+  }
+  const bet = parseRouletteBet(betRaw);
+  if (!bet || amountRaw === undefined) {
+    return sock.sendMessage(from, {
+      text:
+        `🎰 *Ruleta europea* (0-36, el 0 🟢 sale 1 de cada 37)\n\n` +
+        `Uso: *!roulette <apuesta> <cantidad>*\n` +
+        `• Sencillas (pagan 1:1): *rojo, negro, par, impar, bajo, alto*\n` +
+        `• *docena1|docena2|docena3*, *columna1|columna2|columna3* (pagan 2:1)\n` +
+        `• *verde* o un número *0-36* (pagan 35:1)\n` +
+        `Ej: *!roulette rojo 500* · *!roulette 17 100*`,
+    });
   }
 
   const db   = loadDB();
   const user = getUser(db, sender);
+  const amount = parseAmount(amountRaw, user.wallet);
+  if (isNaN(amount) || amount <= 0) {
+    return sock.sendMessage(from, { text: "❌ Cantidad inválida." });
+  }
+
 
   if (amount > user.wallet) {
     return sock.sendMessage(from, {
@@ -941,25 +1264,22 @@ async function cmdRoulette(sock, from, sender, colorArg, amountArg) {
     });
   }
 
-  const number = Math.floor(Math.random() * 37); // 0-36
-  const resultColor = number === 0 ? "green" : number % 2 === 0 ? "black" : "red";
-  const betColor    = ["red", "rojo"].includes(color) ? "red" : "black";
-  const won         = resultColor === betColor;
-  const emoji       = resultColor === "red" ? "🔴" : resultColor === "black" ? "⚫" : "🟢";
+  const number = spinRoulette();
+  const color  = rouletteColor(number);
+  const emoji  = color === "red" ? "🔴" : color === "black" ? "⚫" : "🟢";
+  const won    = bet.wins(number);
+  const delta  = won ? amount * bet.profit : -amount;
 
-  if (won) {
-    user.wallet += amount;
-  } else {
-    user.wallet -= amount;
-  }
+  user.wallet += delta;
   saveDB(db);
 
   await sock.sendMessage(from, {
     text:
       `🎰 *Ruleta girando...*\n\n` +
+      `Apuesta: *${bet.label}* (${fmt(amount)} coins)\n` +
       `Número: *${number}* ${emoji}\n` +
       (won
-        ? `✅ *Ganaste +${fmt(amount)} coins!*`
+        ? `✅ *Ganaste +${fmt(delta)} coins!*`
         : `❌ *Perdiste -${fmt(amount)} coins.*`) +
       `\n💰 Billetera: *${fmt(user.wallet)} coins*`,
   });
@@ -972,6 +1292,20 @@ async function cmdSteal(sock, from, sender, mentionedJid) {
   if (mentionedJid === sender) {
     return sock.sendMessage(from, { text: "❌ No puedes robarte a ti mismo." });
   }
+
+  // v2.6.185 · Regla de Jinn: !steal solo si el objetivo lleva más de
+  // 20 min desconectado/inactivo (AFK o sin mensajes). No consume
+  // cooldown ni escudo si se bloquea aquí.
+  try {
+    const inact = require("./profiles").getInactivity(mentionedJid, from);
+    if (!inact.known || inact.inactiveMs <= 20 * 60 * 1000) {
+      const mins = inact.known ? Math.floor(inact.inactiveMs / 60000) : null;
+      return sock.sendMessage(from, {
+        text: `❄ No puedes robar a @${mentionedJid.split("@")[0]}: solo se puede si lleva más de *20 minutos* desconectado${mins === null ? " y no consta su inactividad" : ` (lleva ${mins} min inactivo)`}.`,
+        mentions: [mentionedJid],
+      });
+    }
+  } catch (_) {}
 
   const db     = loadDB();
   const thief  = getUser(db, sender);
@@ -986,14 +1320,24 @@ async function cmdSteal(sock, from, sender, mentionedJid) {
   const victim = getUser(db, mentionedJid);
   thief.lastSteal = Date.now();
 
-  // Escudo anti-robo (!buy shield): cancela el robo y se consume solo
-  if (victim.inventory && victim.inventory.shield > 0) {
-    victim.inventory.shield -= 1;
-    saveDB(db);
-    return sock.sendMessage(from, {
-      text: `🛡️ @${mentionedJid.split("@")[0]} tenía un escudo anti-robo activo. ¡El robo fue cancelado!`,
-      mentions: [mentionedJid],
-    });
+  // Escudo / mega escudo anti-robo
+  if (victim.inventory) {
+    if (victim.inventory.mega_shield > 0) {
+      victim.inventory.mega_shield -= 1;
+      saveDB(db);
+      return sock.sendMessage(from, {
+        text: `🛡️🛡️ @${mentionedJid.split("@")[0]} tenía un *mega escudo*. ¡Robo cancelado! (quedan *${victim.inventory.mega_shield}*)`,
+        mentions: [mentionedJid],
+      });
+    }
+    if (victim.inventory.shield > 0) {
+      victim.inventory.shield -= 1;
+      saveDB(db);
+      return sock.sendMessage(from, {
+        text: `🛡️ @${mentionedJid.split("@")[0]} tenía un escudo anti-robo activo. ¡El robo fue cancelado!`,
+        mentions: [mentionedJid],
+      });
+    }
   }
 
   if (victim.wallet <= 0) {
@@ -1265,79 +1609,137 @@ async function cmdHeal(sock, from, sender, mentionedJid) {
 
 // ── Minijuego de matemáticas ─────────────────────────────────────────────────
 // Respuestas pendientes en memoria: pendingMath[`${from}:${sender}`] = { answer, reward, timer }
+// v2.6.163 · Cálculos más difíciles y recompensa según dificultad:
+// operaciones combinadas, paréntesis, divisiones exactas, cuadrados,
+// raíces perfectas, porcentajes y ecuaciones. Respuesta siempre entera.
+// Más dificultad = más coins y más tiempo para responder.
 const pendingMath = {};
 
-const MATH_LIMITS   = { facil: 10, medio: 50, dificil: 90, imposible: 100, imposible2: 160 };
-const MATH_REWARDS  = { facil: [500, 1000], medio: [1000, 2000], dificil: [2000, 3500], imposible: [3500, 4800], imposible2: [5000, 6500] };
+const MATH_REWARDS = {
+  facil:      [600, 1200],
+  medio:      [1500, 3000],
+  dificil:    [3200, 5800],
+  imposible:  [6000, 9500],
+  imposible2: [10000, 16000],
+};
+const MATH_TIME_MS = { facil: 30000, medio: 45000, dificil: 60000, imposible: 75000, imposible2: 90000 };
+const MATH_LABEL = { facil: "Fácil", medio: "Medio", dificil: "Difícil", imposible: "Imposible", imposible2: "Imposible 2" };
 
-function buildMathProblem(difficulty) {
-  const maxLimit = MATH_LIMITS[difficulty] || 30;
-  const num1 = Math.floor(Math.random() * maxLimit) + 1;
-  const num2 = Math.floor(Math.random() * maxLimit) + 1;
-  const operador = ["+", "-", "*"][Math.floor(Math.random() * 3)]; // se evita / para no dar decimales
-  let resultado;
-  switch (operador) {
-    case "+": resultado = num1 + num2; break;
-    case "-": resultado = num1 - num2; break;
-    case "*": resultado = num1 * num2; break;
+function normalizeMathDifficulty(raw) {
+  const d = String(raw || "facil").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\s_-]/g, "");
+  if (d === "imposible2" || d === "imposibleii") return "imposible2";
+  return MATH_REWARDS[d] ? d : null;
+}
+
+function buildMathProblem(difficulty, rand = Math.random) {
+  const ri = (min, max) => Math.floor(rand() * (max - min + 1)) + min;
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+  let texto, resultado;
+  switch (difficulty) {
+    case "medio": {
+      // Paréntesis y dos operaciones: (a + b) × c · a × b + c × d · (a − b) × c
+      const kind = ri(0, 2);
+      if (kind === 0) { const a = ri(12, 89), b = ri(11, 79), c = ri(3, 12); texto = `(${a} + ${b}) × ${c}`; resultado = (a + b) * c; }
+      else if (kind === 1) { const a = ri(13, 49), b = ri(6, 19), c = ri(12, 39), d = ri(4, 15); texto = `${a} × ${b} + ${c} × ${d}`; resultado = a * b + c * d; }
+      else { const a = ri(60, 199), b = ri(11, 59), c = ri(4, 16); texto = `(${a} − ${b}) × ${c}`; resultado = (a - b) * c; }
+      break;
+    }
+    case "dificil": {
+      // Cuadrados, raíz perfecta, porcentaje y división exacta combinados.
+      const kind = ri(0, 3);
+      if (kind === 0) { const a = ri(12, 39), b = ri(15, 99), c = ri(3, 14); texto = `${a}² + ${b} × ${c}`; resultado = a * a + b * c; }
+      else if (kind === 1) { const r = ri(12, 45), a = ri(21, 99), b = ri(4, 18); texto = `√${r * r} × ${a} − ${b}`; resultado = r * a - b; }
+      else if (kind === 2) { const p = pick([15, 20, 25, 30, 40, 60, 75]), base = ri(8, 60) * 20, c = ri(35, 480); texto = `${p}% de ${base} + ${c}`; resultado = (p / 100) * base + c; }
+      else { const d = ri(6, 24), q = ri(25, 180), c = ri(30, 390); texto = `${d * q} ÷ ${d} + ${c}`; resultado = q + c; }
+      break;
+    }
+    case "imposible": {
+      // Tres términos con potencias/división exacta y ecuaciones.
+      const kind = ri(0, 3);
+      if (kind === 0) { const a = ri(15, 49), b = ri(21, 89), c = ri(6, 19), d = ri(40, 390); texto = `${a}² − ${b} × ${c} + ${d}`; resultado = a * a - b * c + d; }
+      else if (kind === 1) { const d = ri(7, 29), q = ri(40, 260), a = ri(13, 69), b = ri(5, 17); texto = `(${d * q} ÷ ${d} + ${a}) × ${b}`; resultado = (q + a) * b; }
+      else if (kind === 2) { const x = ri(35, 480), a = ri(120, 900); texto = `Si x + ${a} = ${x + a}, ¿cuánto vale x × 3?`; resultado = x * 3; }
+      else { const r = ri(15, 60), a = ri(11, 35), p = pick([10, 20, 25, 50]), base = ri(10, 80) * 20; texto = `√${r * r} × ${a} + ${p}% de ${base}`; resultado = r * a + (p / 100) * base; }
+      break;
+    }
+    case "imposible2": {
+      // Combinado duro: potencias, factorial pequeño, ecuaciones ax + b = c.
+      const kind = ri(0, 3);
+      if (kind === 0) { const a = ri(18, 65), b = ri(31, 129), c = ri(7, 23), d = ri(90, 890); texto = `${a}² + ${b} × ${c} − ${d}`; resultado = a * a + b * c - d; }
+      else if (kind === 1) { const x = ri(24, 260), a = ri(4, 19), b = ri(35, 480); texto = `Si ${a}x + ${b} = ${a * x + b}, ¿cuánto vale x?`; resultado = x; }
+      else if (kind === 2) { const n = pick([5, 6, 7]), fact = [120, 720, 5040][n - 5], a = ri(25, 180), b = ri(6, 21); texto = `${n}! + ${a} × ${b}`; resultado = fact + a * b; }
+      else { const d = ri(8, 36), q = ri(60, 420), r = ri(16, 70), c = ri(120, 990); texto = `(${d * q} ÷ ${d} − √${r * r}) × 4 + ${c}`; resultado = (q - r) * 4 + c; }
+      break;
+    }
+    default: { // facil: dos operaciones con números de dos cifras
+      const kind = ri(0, 2);
+      if (kind === 0) { const a = ri(25, 199), b = ri(18, 149), c = ri(9, 99); texto = `${a} + ${b} − ${c}`; resultado = a + b - c; }
+      else if (kind === 1) { const a = ri(6, 29), b = ri(4, 19), c = ri(15, 180); texto = `${a} × ${b} + ${c}`; resultado = a * b + c; }
+      else { const d = ri(3, 15), q = ri(9, 60), c = ri(12, 140); texto = `${d * q} ÷ ${d} + ${c}`; resultado = q + c; }
+    }
   }
-  return { texto: `${num1} ${operador} ${num2}`, resultado };
+  return { texto, resultado };
 }
 
 async function cmdMath(sock, from, sender, args) {
-  const difficulty = (args[0] || "facil").toLowerCase();
-  if (!MATH_LIMITS[difficulty]) {
+  const difficulty = normalizeMathDifficulty(args[0]);
+  if (!difficulty) {
     return sock.sendMessage(from, {
-      text: `Uso: *!math <facil/medio/dificil/imposible/imposible2>*`,
+      text:
+        `🧮 *Cálculos por dificultad* (más difícil, más coins):\n` +
+        Object.keys(MATH_REWARDS).map((d) => `• *!math ${d}* — ${fmt(MATH_REWARDS[d][0])}–${fmt(MATH_REWARDS[d][1])} coins · ${MATH_TIME_MS[d] / 1000}s`).join("\n"),
     });
   }
 
   const key = `${from}:${sender}`;
   if (pendingMath[key]) {
-    return sock.sendMessage(from, { text: `⚠️ Ya tienes un problema matemático pendiente. ¡Respóndelo primero!` });
+    return sock.sendMessage(from, { text: `⚠️ Ya tienes un cálculo pendiente. ¡Respóndelo primero!` });
   }
 
   const { texto, resultado } = buildMathProblem(difficulty);
   const [min, max] = MATH_REWARDS[difficulty];
   const reward = Math.floor(Math.random() * (max - min + 1)) + min;
+  const timeMs = MATH_TIME_MS[difficulty];
 
-  pendingMath[key] = { answer: resultado, reward };
+  pendingMath[key] = { answer: resultado, reward, difficulty };
   const timer = setTimeout(() => {
     if (pendingMath[key]) {
       delete pendingMath[key];
-      sock.sendMessage(from, { text: `⌛ Se acabó el tiempo para responder *${texto}*.` }).catch(() => {});
+      sock.sendMessage(from, { text: `⌛ Se acabó el tiempo para responder *${texto}*. Era *${fmt(resultado)}*.` }).catch(() => {});
     }
-  }, 30000);
+  }, timeMs);
   pendingMath[key].timer = timer;
 
   await sock.sendMessage(from, {
-    text: `🧮 *Resuelve:* \`${texto}\`\nTienes *30 segundos* para responder con el resultado.`,
+    text: `🧮 *Cálculo ${MATH_LABEL[difficulty]}:* \`${texto}\`\n💰 Premio: *${fmt(reward)} coins* · ⏱️ Tienes *${timeMs / 1000} segundos*. Responde solo con el resultado.`,
   });
 }
 
-// Se ejecuta en cada mensaje normal (no comando) para revisar si responde un problema de matemáticas pendiente
+// Se ejecuta en cada mensaje normal (no comando) para revisar si responde un cálculo pendiente
 async function checkMathAnswer(sock, msg, sender, from, body) {
   const key = `${from}:${sender}`;
   const pending = pendingMath[key];
   if (!pending) return false;
 
-  const trimmed = (body || "").trim();
-  if (!/^-?\d+$/.test(trimmed)) return false;
+  let trimmed = String(body || "").trim().replace(/\s/g, "");
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(trimmed)) trimmed = trimmed.replace(/\./g, ""); // 1.000 = mil
+  else trimmed = trimmed.replace(",", ".");
+  if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return false;
 
   clearTimeout(pending.timer);
   delete pendingMath[key];
 
-  if (parseInt(trimmed, 10) === pending.answer) {
+  if (Number(trimmed) === pending.answer) {
     const db = loadDB();
     const user = getUser(db, sender);
     user.wallet += pending.reward;
     saveDB(db);
     await sock.sendMessage(from, {
-      text: `✅ *¡Correcto!* Ganaste *+${fmt(pending.reward)} coins*.\n💰 Billetera: *${fmt(user.wallet)} coins*`,
+      text: `✅ *¡Correcto!* (${MATH_LABEL[pending.difficulty] || pending.difficulty}) Ganaste *+${fmt(pending.reward)} coins*.\n💰 Billetera: *${fmt(user.wallet)} coins*`,
     }, { quoted: msg });
   } else {
     await sock.sendMessage(from, {
-      text: `❌ Respuesta incorrecta. El resultado era *${pending.answer}*.`,
+      text: `❌ Respuesta incorrecta. El resultado era *${fmt(pending.answer)}*.`,
     }, { quoted: msg });
   }
   return true;
@@ -1346,6 +1748,7 @@ async function checkMathAnswer(sock, msg, sender, from, body) {
 async function cmdEconomyBoard(sock, from, page = 1, viewerId = null) {
   const db      = loadDB();
   const entries = Object.entries(db)
+    .filter(([id]) => !id.startsWith("__"))
     .map(([id, u]) => ({
       id,
       wallet: u.wallet || 0,
@@ -1367,24 +1770,29 @@ async function cmdEconomyBoard(sock, from, page = 1, viewerId = null) {
   const lines  = slice.map((e, i) => {
     const rank = (pg - 1) * perPage + i + 1;
     const medal = medals[rank - 1] || `*${rank}.*`;
-    return `${medal} @${e.id.split("@")[0]} — *${fmt(e.total)}* (👛${fmt(e.wallet)} · 🏦${fmt(e.bank)})`;
+    const wr = wealthRank(e.total);
+    return `${medal} @${e.id.split("@")[0]}\n┊ ${wr.emoji} *${wr.title}* · *${fmt(e.total)}*\n┊ 👛 ${fmt(e.wallet)} · 🏦 ${fmt(e.bank)}`;
   });
 
   let myRankLine = "";
   if (viewerId) {
     const idx = entries.findIndex((e) => e.id === viewerId);
     if (idx >= 0) {
-      myRankLine = `\n\n📍 Tu posición: *#${idx + 1}* de ${entries.length} — *${fmt(entries[idx].total)} coins*`;
+      const wr = wealthRank(entries[idx].total);
+      myRankLine = `\n\n┊ 📍 Tú › *#${idx + 1}* / ${entries.length} · ${wr.emoji} *${wr.title}*\n┊ Patrimonio › *${fmt(entries[idx].total)}*`;
     }
   }
 
   await sock.sendMessage(from, {
     text:
-      `🏆 *Ranking de Economía* (Pág. ${pg}/${totalPages})\n` +
-      `_Total usuarios: ${entries.length}_\n\n` +
-      lines.join("\n") +
+      `╔══ ❄ *RANKING IMPERIAL* ══╗\n` +
+      `┊ 🏆 Economía · pág. *${pg}/${totalPages}*\n` +
+      `┊ 👥 Cuentas › *${entries.length}*\n` +
+      `╟──────────────\n` +
+      lines.join("\n┊\n") +
       myRankLine +
-      `\n\nUsa *!baltop <página>* para ver más.`,
+      `\n╚══ ❄ ══════════╝\n` +
+      `┊ _!baltop <página>_`,
     mentions: slice.map((e) => e.id),
   });
 }
@@ -1402,19 +1810,19 @@ async function cmdEconomyInfo(sock, from, sender) {
 
   const investCdSec = typeof INVEST_CD === "number" ? INVEST_CD : 1800;
 
-  const cdDaily     = cooldownLeft(user.lastDaily,     86400);
-  const cdWeekly    = cooldownLeft(user.lastWeekly || 0, 604800);
-  const cdWork      = cooldownLeft(user.lastWork,      3600);
-  const cdCrime     = cooldownLeft(user.lastCrime,     7200);
-  const cdSlut      = cooldownLeft(user.lastSlut,      3600);
+  const cdDaily     = cooldownLeft(user.lastDaily,     premiumCdSeconds(86400, sock));
+  const cdWeekly    = cooldownLeft(user.lastWeekly || 0, premiumCdSeconds(604800, sock));
+  const cdWork      = cooldownLeft(user.lastWork,      premiumCdSeconds(3600, sock));
+  const cdCrime     = cooldownLeft(user.lastCrime,     premiumCdSeconds(7200, sock));
+  const cdSlut      = cooldownLeft(user.lastSlut,      premiumCdSeconds(3600, sock));
   const cdSteal     = cooldownLeft(user.lastSteal,     3600);
-  const cdMonthly   = cooldownLeft(user.lastMonthly,   2592000);
-  const cdCoffer    = cooldownLeft(user.lastCoffer,    43200);
-  const cdAdventure = cooldownLeft(user.lastAdventure, 1800);
-  const cdDungeon   = cooldownLeft(user.lastDungeon,   3600);
-  const cdHunt      = cooldownLeft(user.lastHunt,      1800);
-  const cdFish      = cooldownLeft(user.lastFish,      900);
-  const cdMine      = cooldownLeft(user.lastMine,      2400);
+  const cdMonthly   = cooldownLeft(user.lastMonthly,   premiumCdSeconds(2592000, sock));
+  const cdCoffer    = cooldownLeft(user.lastCoffer,    premiumCdSeconds(43200, sock));
+  const cdAdventure = cooldownLeft(user.lastAdventure, premiumCdSeconds(1800, sock));
+  const cdDungeon   = cooldownLeft(user.lastDungeon,   premiumCdSeconds(3600, sock));
+  const cdHunt      = cooldownLeft(user.lastHunt,      premiumCdSeconds(1800, sock));
+  const cdFish      = cooldownLeft(user.lastFish,      premiumCdSeconds(900, sock));
+  const cdMine      = cooldownLeft(user.lastMine,      premiumCdSeconds(2400, sock));
   const cdInvoke    = cooldownLeft(user.lastInvoke,    5400);
   const cdInvest    = cooldownLeft(user.lastInvest || 0, investCdSec);
 
@@ -1422,9 +1830,16 @@ async function cmdEconomyInfo(sock, from, sender) {
 
   let bizLine = "Ninguno";
   try {
-    if (user.business && typeof BUSINESSES !== "undefined" && BUSINESSES[user.business.type]) {
-      const b = BUSINESSES[user.business.type];
-      const pending = Math.floor(Math.min((Date.now() - user.business.lastCollect) / 3600000, 48) * b.incomePerHour);
+    const _bizList = Array.isArray(user.businesses) ? user.businesses : (user.business ? [user.business] : []);
+    if (_bizList.length && typeof BUSINESSES !== "undefined") {
+      let pending = 0;
+      for (const ub of _bizList) {
+        const b = BUSINESSES[ub.type];
+        if (!b) continue;
+        const lv = ub.level || 1;
+        const iph = Math.floor((b.incomePerHour || 0) * Math.pow(1.18, lv - 1));
+        pending += Math.floor(Math.min((Date.now() - (ub.lastCollect || Date.now())) / 3600000, 48) * iph);
+      }
       bizLine = `${b.name} · pendiente *${fmt(pending)}*`;
     }
   } catch (_) {}
@@ -1441,6 +1856,9 @@ async function cmdEconomyInfo(sock, from, sender) {
       `👛 Billetera: *${fmt(user.wallet)} coins*\n` +
       `🏦 Banco:     *${fmt(user.bank)} coins*\n` +
       `📈 Total:     *${fmt(user.wallet + user.bank)} coins*\n` +
+      `📈 Histórico ganado: *${fmt(user.totalEarned || 0)}* · gastado: *${fmt(user.totalSpent || 0)}*\n` +
+      `💼 Trabajos: *${user.worksDone || 0}* · Daily reclamados: *${user.dailiesClaimed || 0}*\n` +
+      `🔥 Racha: *${user.streak || 0}* · Mejor: *${user.bestStreak || 0}*\n` +
       `🏆 Ranking:   *${rankText}*\n` +
       `${healthBar(user.health, user.maxHealth)} Salud: *${user.health}/${user.maxHealth}*\n` +
       `🏢 Negocio: ${bizLine}\n` +
@@ -1522,7 +1940,7 @@ async function cmdBanco(sock, from, sender) {
 
   await sock.sendMessage(from, {
     text:
-      `🏦 *Banco Nightdrive*\n\n` +
+      `🏦 *Banco Esdeath*\n\n` +
       `📊 *Tu historial crediticio*\n` +
       `• Score: *${user.creditScore ?? 100}/100*\n` +
       `• Préstamos pagados: *${user.loansPaid || 0}*\n` +
@@ -1540,7 +1958,7 @@ async function cmdBanco(sock, from, sender) {
 }
 
 async function cmdPrestamo(sock, from, sender, amountArg) {
-  const amount = parseInt(String(amountArg || "").replace(/[^0-9]/g, ""), 10);
+  const amount = parseAmount(amountArg, 0);
   if (!amount || amount < 500) {
     return sock.sendMessage(from, {
       text: `❌ Uso: *!prestamo <cantidad>*\nMínimo: *500 coins*\nConsulta tu límite con *!banco*`,
@@ -1635,7 +2053,7 @@ async function cmdPagar(sock, from, sender, amountArg) {
   if (arg === "all" || arg === "todo") {
     payAmount = user.loan.remaining;
   } else {
-    payAmount = parseInt(String(amountArg || "").replace(/[^0-9]/g, ""), 10);
+    payAmount = parseAmount(amountArg, user.wallet);
   }
 
   if (!payAmount || payAmount < 1) {
@@ -1733,62 +2151,177 @@ const BUSINESSES = {
     id: 1,
     name: "🛒 Tienda de barrio",
     cost: 5000,
-    incomePerHour: 80,
-    desc: "Genera ~80 coins/hora. Ideal para empezar.",
+    incomePerHour: 90,
+    desc: "Genera ~90 coins/hora. Ideal para empezar.",
   },
   2: {
     id: 2,
     name: "☕ Cafetería",
     cost: 15000,
-    incomePerHour: 220,
-    desc: "Genera ~220 coins/hora.",
+    incomePerHour: 250,
+    desc: "Genera ~250 coins/hora.",
   },
   3: {
     id: 3,
     name: "🏭 Fábrica",
     cost: 40000,
-    incomePerHour: 550,
-    desc: "Genera ~550 coins/hora. Alto rendimiento.",
+    incomePerHour: 600,
+    desc: "Genera ~600 coins/hora. Alto rendimiento.",
+  },
+  4: {
+    id: 4,
+    name: "💻 Startup tech",
+    cost: 100000,
+    incomePerHour: 1400,
+    desc: "Genera ~1400 coins/hora. Escalable.",
+  },
+  5: {
+    id: 5,
+    name: "🎰 Casino online",
+    cost: 250000,
+    incomePerHour: 3200,
+    desc: "Genera ~3200 coins/hora. Solo para tiburones.",
+  },
+  6: {
+    id: 6,
+    name: "🏨 Hotel de lujo",
+    cost: 600000,
+    incomePerHour: 7000,
+    desc: "Genera ~7000 coins/hora.",
+  },
+  7: {
+    id: 7,
+    name: "🎬 Estudio de anime",
+    cost: 1500000,
+    incomePerHour: 16000,
+    desc: "Genera ~16000 coins/hora.",
+  },
+  8: {
+    id: 8,
+    name: "✈️ Aerolínea",
+    cost: 4000000,
+    incomePerHour: 39000,
+    desc: "Genera ~39000 coins/hora.",
+  },
+  9: {
+    id: 9,
+    name: "🏰 Castillo de hielo",
+    cost: 10000000,
+    incomePerHour: 90000,
+    desc: "Genera ~90000 coins/hora.",
+  },
+  10: {
+    id: 10,
+    name: "🚀 Agencia espacial",
+    cost: 25000000,
+    incomePerHour: 200000,
+    desc: "Genera ~200000 coins/hora.",
   },
 };
+
+const MAX_BUSINESS_LEVEL = 10;
+const BUSINESS_SELL_RATE = 0.65; // 65% del costo al vender
+function maxBusinessSlots(sock) {
+  return isPremiumSock(sock) ? (PREMIUM.businessMaxSlots || 4) : 2;
+}
+function bizIncomePerHour(bizDef, level) {
+  const lv = Math.max(1, Math.min(MAX_BUSINESS_LEVEL, Number(level) || 1));
+  // +18% por nivel (nivel 1 = base)
+  return Math.floor((bizDef.incomePerHour || 0) * Math.pow(1.18, lv - 1));
+}
+function bizUpgradeCost(bizDef, level) {
+  const lv = Math.max(1, Number(level) || 1);
+  if (lv >= MAX_BUSINESS_LEVEL) return null;
+  return Math.floor(bizDef.cost * 0.35 * lv);
+}
+function ensureBusinesses(user) {
+  if (!Array.isArray(user.businesses)) {
+    user.businesses = [];
+    if (user.business && user.business.type) {
+      user.businesses.push({
+        type: user.business.type,
+        level: user.business.level || 1,
+        lastCollect: user.business.lastCollect || Date.now(),
+        totalEarned: user.business.totalEarned || 0,
+      });
+    }
+  }
+  return user.businesses;
+}
+function pendingBizCoins(biz, sock) {
+  const def = BUSINESSES[biz.type];
+  if (!def) return 0;
+  const elapsedH = Math.min(
+    (Date.now() - (biz.lastCollect || Date.now())) / 3600000,
+    businessCapHours(sock)
+  );
+  return Math.floor(elapsedH * bizIncomePerHour(def, biz.level) * businessIncomeMult(sock));
+}
 
 async function cmdNegocio(sock, from, sender, typeArg) {
   const db = loadDB();
   const user = getUser(db, sender);
+  const list = ensureBusinesses(user);
+  const slots = maxBusinessSlots(sock);
 
   if (!typeArg) {
-    // Mostrar lista / estado
-    let status = "_No tienes negocio. Compra uno con !negocio 1|2|3_";
-    if (user.business) {
-      const b = BUSINESSES[user.business.type];
-      const elapsedH = Math.min((Date.now() - user.business.lastCollect) / 3600000, businessCapHours(sock));
-      const pending = Math.floor(elapsedH * (b?.incomePerHour || 0) * businessIncomeMult(sock));
-      status =
-        `*${b?.name || "Negocio"}*${isPremiumSock(sock) ? " 🔥" : ""}\n` +
-        `Pendiente de cobrar: *${fmt(pending)} coins*\n` +
-        (isPremiumSock(sock)
-          ? `> Premium: +${Math.round((PREMIUM.businessIncomeMult - 1) * 100)}% de ingresos y hasta ${PREMIUM.businessCapHours}h acumulables.\n`
-          : "") +
-        `Total histórico: *${fmt(user.business.totalEarned || 0)}*\n` +
-        `Usa *!cobrar* para retirar.`;
+    let status;
+    if (!list.length) {
+      status = `_No tienes negocios. Compra con !negocio 1-${Object.keys(BUSINESSES).length}_\nSlots: *0/${slots}*${isPremiumSock(sock) ? " 🔥" : ""}`;
+    } else {
+      status = list
+        .map((b, i) => {
+          const def = BUSINESSES[b.type];
+          const pending = pendingBizCoins(b, sock);
+          const iph = bizIncomePerHour(def || {}, b.level);
+          return (
+            `*#${i + 1}* ${def?.name || "Negocio"} · Nv.${b.level || 1}\n` +
+            `> ${fmt(iph)}/h · pendiente *${fmt(pending)}* · hist. ${fmt(b.totalEarned || 0)}`
+          );
+        })
+        .join("\n\n");
+      status += `\n\nSlots: *${list.length}/${slots}*${isPremiumSock(sock) ? " 🔥 premium" : ""}`;
     }
-    const list = Object.values(BUSINESSES)
-      .map((b) => `*${b.id}.* ${b.name} — ${fmt(b.cost)} coins\n> ${b.desc}`)
+    const catalog = Object.values(BUSINESSES)
+      .map((b) => {
+        const owned = list.some((x) => Number(x.type) === b.id);
+        return `*${b.id}.* ${b.name} — ${fmt(b.cost)} coins${owned ? " ✅" : ""}\n> ${b.desc}`;
+      })
       .join("\n\n");
     return sock.sendMessage(from, {
-      text: `🏢 *Negocios*\n\n📋 *Tu negocio*\n${status}\n\n🛒 *Disponibles*\n${list}\n\nCompra: *!negocio 1* (o 2 / 3)`,
+      text:
+        `🏢 *Negocios*\n\n` +
+        `📋 *Tus negocios*\n${status}\n\n` +
+        `🛒 *Catálogo*\n${catalog}\n\n` +
+        `▸ Comprar: *!negocio <1-${Object.keys(BUSINESSES).length}>*\n` +
+        `▸ Cobrar todo: *!cobrar*\n` +
+        `▸ Cobrar uno: *!cobrar <nº>*\n` +
+        `▸ Vender: *!vendernegocio <nº>* (recuperas ${Math.round(BUSINESS_SELL_RATE * 100)}%)\n` +
+        `▸ Mejorar: *!mejorarnegocio <nº>*\n` +
+        (isPremiumSock(sock) ? "" : `> Premium: hasta *4* negocios y +25% ingresos.`),
     });
   }
 
   const type = parseInt(typeArg, 10);
   const biz = BUSINESSES[type];
   if (!biz) {
-    return sock.sendMessage(from, { text: "❌ Elige *1*, *2* o *3*. Usa *!negocio* para ver la lista." });
+    return sock.sendMessage(from, {
+      text: `❌ Elige un número del *1* al *${Object.keys(BUSINESSES).length}*. Usa *!negocio* para ver la lista.`,
+    });
   }
 
-  if (user.business) {
+  if (list.length >= slots) {
     return sock.sendMessage(from, {
-      text: `❌ Ya tienes un negocio (*${BUSINESSES[user.business.type]?.name}*).\nCobra con *!cobrar*. (Por ahora solo 1 negocio a la vez)`,
+      text:
+        `❌ Llenaste tus slots (*${list.length}/${slots}*).\n` +
+        `Vende uno con *!vendernegocio <nº>*` +
+        (isPremiumSock(sock) ? "" : " o activa *premium* (hasta 4)."),
+    });
+  }
+
+  if (list.some((b) => Number(b.type) === biz.id)) {
+    return sock.sendMessage(from, {
+      text: `❌ Ya tienes *${biz.name}*. Mejóralo con *!mejorarnegocio* o compra otro tipo.`,
     });
   }
 
@@ -1799,63 +2332,192 @@ async function cmdNegocio(sock, from, sender, typeArg) {
   }
 
   user.wallet -= biz.cost;
-  user.business = {
+  user.totalSpent = (user.totalSpent || 0) + biz.cost;
+  list.push({
     type: biz.id,
     level: 1,
     lastCollect: Date.now(),
     totalEarned: 0,
-  };
+  });
+  // Mantener legacy en sync (primer negocio) por perfiles antiguos
+  user.business = list[0] ? { ...list[0] } : null;
   saveDB(db);
 
   await sock.sendMessage(from, {
     text:
-      `✅ Compraste *${biz.name}* por *${fmt(biz.cost)} coins*.\n` +
-      `Genera ~*${fmt(biz.incomePerHour)} coins/hora*.\n` +
-      `Usa *!cobrar* cuando quieras retirar las ganancias.\n` +
+      `✅ Compraste *${biz.name}*\n` +
+      `💸 −${fmt(biz.cost)} coins\n` +
+      `📈 Produce *${fmt(bizIncomePerHour(biz, 1))} coins/hora*\n` +
+      `Slots: *${list.length}/${slots}*\n` +
+      `💰 Billetera: *${fmt(user.wallet)}*\n` +
+      `Usa *!cobrar* para retirar ganancias.`,
+  });
+}
+
+async function cmdCobrar(sock, from, sender, whichArg) {
+  const db = loadDB();
+  const user = getUser(db, sender);
+  const list = ensureBusinesses(user);
+
+  if (!list.length) {
+    return sock.sendMessage(from, {
+      text: "❌ No tienes negocios. Mira la lista con *!negocio*.",
+    });
+  }
+
+  // Cobrar uno concreto
+  if (whichArg) {
+    const idx = parseInt(whichArg, 10) - 1;
+    if (Number.isNaN(idx) || idx < 0 || idx >= list.length) {
+      return sock.sendMessage(from, {
+        text: `❌ Usa *!cobrar <1-${list.length}>* según el nº de *!negocio*.`,
+      });
+    }
+    const biz = list[idx];
+    const def = BUSINESSES[biz.type];
+    if (!def) {
+      list.splice(idx, 1);
+      saveDB(db);
+      return sock.sendMessage(from, { text: "❌ Negocio inválido, se eliminó." });
+    }
+    const earned = pendingBizCoins(biz, sock);
+    if (earned < 1) {
+      const waitMs = 3600000 - ((Date.now() - biz.lastCollect) % 3600000);
+      const waitSecs = Math.max(1, Math.ceil(waitMs / 1000));
+      return sock.sendMessage(from, {
+        text: `⏳ *${def.name}* aún no generó coins.\nPrueba en ~*${fmtTime(waitSecs)}*.`,
+      });
+    }
+    user.wallet += earned;
+    user.totalEarned = (user.totalEarned || 0) + earned;
+    biz.totalEarned = (biz.totalEarned || 0) + earned;
+    biz.lastCollect = Date.now();
+    user.business = list[0] ? { ...list[0] } : null;
+    saveDB(db);
+    return sock.sendMessage(from, {
+      text:
+        `💵 *Cobrado de ${def.name}* (Nv.${biz.level || 1})${premiumTag(sock)}\n` +
+        `+ *${fmt(earned)} coins*\n` +
+        `📈 Histórico: *${fmt(biz.totalEarned)}*\n` +
+        `💰 Billetera: *${fmt(user.wallet)}*`,
+    });
+  }
+
+  // Cobrar todos
+  let total = 0;
+  const lines = [];
+  for (const biz of list) {
+    const def = BUSINESSES[biz.type];
+    if (!def) continue;
+    const earned = pendingBizCoins(biz, sock);
+    if (earned < 1) continue;
+    total += earned;
+    biz.totalEarned = (biz.totalEarned || 0) + earned;
+    biz.lastCollect = Date.now();
+    lines.push(`• ${def.name}: +${fmt(earned)}`);
+  }
+  if (total < 1) {
+    return sock.sendMessage(from, {
+      text: "⏳ Ningún negocio tiene coins pendientes todavía. Vuelve más tarde.",
+    });
+  }
+  user.wallet += total;
+  user.totalEarned = (user.totalEarned || 0) + total;
+  user.business = list[0] ? { ...list[0] } : null;
+  saveDB(db);
+  await sock.sendMessage(from, {
+    text:
+      `💵 *Cobrado de todos los negocios*${premiumTag(sock)}\n` +
+      lines.join("\n") +
+      `\n\n✅ Total: *+${fmt(total)} coins*\n` +
       `💰 Billetera: *${fmt(user.wallet)}*`,
   });
 }
 
-async function cmdCobrar(sock, from, sender) {
+async function cmdVenderNegocio(sock, from, sender, whichArg) {
   const db = loadDB();
   const user = getUser(db, sender);
-
-  if (!user.business) {
+  const list = ensureBusinesses(user);
+  if (!list.length) {
+    return sock.sendMessage(from, { text: "❌ No tienes negocios para vender." });
+  }
+  const idx = parseInt(whichArg, 10) - 1;
+  if (Number.isNaN(idx) || idx < 0 || idx >= list.length) {
+    const hint = list
+      .map((b, i) => `*${i + 1}.* ${BUSINESSES[b.type]?.name || "Negocio"}`)
+      .join("\n");
     return sock.sendMessage(from, {
-      text: "❌ No tienes negocio. Compra uno con *!negocio 1|2|3*.",
+      text: `Uso: *!vendernegocio <nº>*\n\nTus negocios:\n${hint}\n\nRecuperas *${Math.round(BUSINESS_SELL_RATE * 100)}%* del costo base.`,
     });
   }
-
-  const biz = BUSINESSES[user.business.type];
-  if (!biz) {
-    user.business = null;
-    saveDB(db);
-    return sock.sendMessage(from, { text: "❌ Negocio inválido. Se eliminó. Compra de nuevo." });
-  }
-
-  const elapsedMs = Date.now() - user.business.lastCollect;
-  const elapsedH = elapsedMs / 3600000;
-  // Cap a 48h de acumulación para evitar AFK infinito (premium: 72h y +25% de ingresos)
-  const cappedH = Math.min(elapsedH, businessCapHours(sock));
-  const earned = Math.floor(cappedH * biz.incomePerHour * businessIncomeMult(sock));
-
-  if (earned < 1) {
-    const waitSecs = Math.ceil((3600000 - (elapsedMs % 3600000)) / 1000);
-    return sock.sendMessage(from, {
-      text: `⏳ Aún no hay suficiente para cobrar.\nPróxima hora de producción en ~*${fmtTime(waitSecs)}*.`,
-    });
-  }
-
-  user.wallet += earned;
-  user.business.totalEarned = (user.business.totalEarned || 0) + earned;
-  user.business.lastCollect = Date.now();
+  const biz = list[idx];
+  const def = BUSINESSES[biz.type];
+  // Cobrar pendiente antes de vender
+  const pending = pendingBizCoins(biz, sock);
+  const refund = Math.floor((def?.cost || 0) * BUSINESS_SELL_RATE);
+  const totalGain = refund + pending;
+  user.wallet += totalGain;
+  if (pending) user.totalEarned = (user.totalEarned || 0) + pending;
+  list.splice(idx, 1);
+  user.business = list[0] ? { ...list[0] } : null;
   saveDB(db);
-
   await sock.sendMessage(from, {
     text:
-      `💵 *Cobrado de ${biz.name}*${premiumTag(sock)}\n` +
-      `+ *${fmt(earned)} coins* (${cappedH.toFixed(1)}h de producción)\n` +
-      `📈 Total histórico del negocio: *${fmt(user.business.totalEarned)}*\n` +
+      `🏪 *Vendiste ${def?.name || "negocio"}*\n` +
+      `💵 Reembolso: *+${fmt(refund)}* (${Math.round(BUSINESS_SELL_RATE * 100)}%)\n` +
+      (pending ? `📈 Ganancias pendientes: *+${fmt(pending)}*\n` : "") +
+      `✅ Total recibido: *+${fmt(totalGain)}*\n` +
+      `💰 Billetera: *${fmt(user.wallet)}*\n` +
+      `Slots libres: *${maxBusinessSlots(sock) - list.length}*`,
+  });
+}
+
+async function cmdMejorarNegocio(sock, from, sender, whichArg) {
+  const db = loadDB();
+  const user = getUser(db, sender);
+  const list = ensureBusinesses(user);
+  if (!list.length) {
+    return sock.sendMessage(from, { text: "❌ No tienes negocios. Compra con *!negocio*." });
+  }
+  const idx = parseInt(whichArg, 10) - 1;
+  if (Number.isNaN(idx) || idx < 0 || idx >= list.length) {
+    const hint = list
+      .map((b, i) => {
+        const def = BUSINESSES[b.type];
+        const cost = bizUpgradeCost(def || {}, b.level || 1);
+        return `*${i + 1}.* ${def?.name || "Negocio"} Nv.${b.level || 1}` +
+          (cost == null ? " (máx)" : ` → mejorar ${fmt(cost)}`);
+      })
+      .join("\n");
+    return sock.sendMessage(from, {
+      text: `Uso: *!mejorarnegocio <nº>*\n\n${hint}\n\nCada nivel sube la producción ~*+18%* (máx. Nv.${MAX_BUSINESS_LEVEL}).`,
+    });
+  }
+  const biz = list[idx];
+  const def = BUSINESSES[biz.type];
+  if (!def) {
+    return sock.sendMessage(from, { text: "❌ Negocio inválido." });
+  }
+  const level = biz.level || 1;
+  if (level >= MAX_BUSINESS_LEVEL) {
+    return sock.sendMessage(from, { text: `✅ *${def.name}* ya está al nivel máximo (${MAX_BUSINESS_LEVEL}).` });
+  }
+  const cost = bizUpgradeCost(def, level);
+  if (user.wallet < cost) {
+    return sock.sendMessage(from, {
+      text: `❌ Mejorar cuesta *${fmt(cost)}*. Tienes *${fmt(user.wallet)}*.`,
+    });
+  }
+  user.wallet -= cost;
+  user.totalSpent = (user.totalSpent || 0) + cost;
+  biz.level = level + 1;
+  user.business = list[0] ? { ...list[0] } : null;
+  saveDB(db);
+  await sock.sendMessage(from, {
+    text:
+      `⬆️ *${def.name}* → Nv.*${biz.level}*\n` +
+      `💸 −${fmt(cost)}\n` +
+      `📈 Nueva producción: *${fmt(bizIncomePerHour(def, biz.level))} coins/hora*\n` +
       `💰 Billetera: *${fmt(user.wallet)}*`,
   });
 }
@@ -1864,7 +2526,7 @@ async function cmdCobrar(sock, from, sender) {
 const INVEST_CD = 30 * 60; // 30 min
 
 async function cmdInvertir(sock, from, sender, amountArg) {
-  const amount = parseInt(String(amountArg || "").replace(/[^0-9]/g, ""), 10);
+  const amount = parseAmount(amountArg, getUser(loadDB(), sender).wallet);
   if (!amount || amount < 100) {
     return sock.sendMessage(from, {
       text: `Uso: *!invertir <cantidad>*\nMínimo: *100 coins*\nPuedes ganar o perder (riesgo/recompensa). CD: 30 min.`,
@@ -2006,7 +2668,7 @@ async function cmdDuelo(sock, from, sender, mentionedJid, amountArg) {
     });
   }
 
-  const amount = parseInt(String(amountArg || "").replace(/[^0-9]/g, ""), 10);
+  const amount = parseAmount(amountArg, getUser(loadDB(), sender).wallet);
   if (!amount || amount < 50) {
     return sock.sendMessage(from, { text: "❌ Apuesta mínima: *50 coins*." });
   }
@@ -2114,6 +2776,51 @@ async function cmdAceptarDuelo(sock, from, sender) {
   });
 }
 
+
+/**
+ * Evento global de economía (solo owner vía main.js).
+ * Uso interno: cmdEcoEvent(sock, from, sender, ["2", "2h", "Fin de semana"])
+ * mult horas etiqueta
+ */
+async function cmdEcoEvent(sock, from, sender, args) {
+  const db = loadDB();
+  const a0 = (args[0] || "").toLowerCase();
+  if (a0 === "off" || a0 === "stop" || a0 === "clear") {
+    db.__global = null;
+    saveDB(db);
+    return sock.sendMessage(from, { text: "🎉 Evento de economía *desactivado*." });
+  }
+  if (a0 === "status" || a0 === "info" || !a0) {
+    const g = db.__global;
+    if (!g || !(g.until > Date.now())) {
+      return sock.sendMessage(from, { text: "🎉 No hay evento de economía activo.\nUso owner: *!ecoevent <mult> <duración> [nombre]*\nEj: *!ecoevent 2 3h Finde*" });
+    }
+    const left = Math.max(0, Math.floor((g.until - Date.now()) / 1000));
+    return sock.sendMessage(from, {
+      text: `🎉 *Evento activo:* ${g.label || ("x" + g.rewardMult)}\nMultiplicador: *x${g.rewardMult}*\nTiempo restante: *${fmtTime(left)}*`,
+    });
+  }
+  const mult = parseFloat(args[0]);
+  if (!(mult > 1) || mult > 5) {
+    return sock.sendMessage(from, { text: "❌ Multiplicador inválido (usa entre 1.1 y 5). Ej: *!ecoevent 2 2h*" });
+  }
+  const durRaw = String(args[1] || "1h").toLowerCase();
+  let ms = 3600000;
+  const dm = durRaw.match(/^(\d+(?:\.\d+)?)\s*(h|m|d)?$/);
+  if (dm) {
+    const n = parseFloat(dm[1]);
+    const u = dm[2] || "h";
+    ms = u === "m" ? n * 60000 : u === "d" ? n * 86400000 : n * 3600000;
+  }
+  ms = Math.min(ms, 7 * 86400000); // máx 7 días
+  const label = args.slice(2).join(" ").trim() || (`x${mult} evento`);
+  db.__global = { rewardMult: mult, until: Date.now() + ms, label };
+  saveDB(db);
+  await sock.sendMessage(from, {
+    text: `🎉 *Evento de economía activado!*\nMultiplicador: *x${mult}*\nDuración: *${fmtTime(Math.floor(ms / 1000))}*\nNombre: *${label}*\n\nAplica a daily, work, crime y más recompensas.`,
+  });
+}
+
 module.exports = {
   cmdBalance,
   cmdDaily,
@@ -2127,9 +2834,13 @@ module.exports = {
   cmdResetUserMoney,
   cmdCoinFlip,
   cmdRoulette,
+  spinRoulette,
+  rouletteColor,
+  parseRouletteBet,
   cmdSteal,
   cmdEconomyBoard,
   cmdEconomyInfo,
+  cmdEcoEvent,
   // Nuevos minijuegos
   cmdMonthly,
   cmdCoffer,
@@ -2145,6 +2856,10 @@ module.exports = {
   cmdHeal,
   cmdMath,
   checkMathAnswer,
+  buildMathProblem,
+  normalizeMathDifficulty,
+  MATH_REWARDS,
+  MATH_TIME_MS,
   // Tienda/Inventario
   cmdShop,
   cmdBuyItem,
@@ -2161,6 +2876,8 @@ module.exports = {
   cmdMorosos,
   cmdNegocio,
   cmdCobrar,
+  cmdVenderNegocio,
+  cmdMejorarNegocio,
   cmdInvertir,
   cmdInteres,
   cmdDuelo,

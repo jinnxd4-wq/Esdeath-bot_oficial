@@ -1,5 +1,5 @@
 // ============================================
-//        NIGHTDRIVE-BOT - SISTEMA YU-GI-OH
+//        ESDEATH-BOT - SISTEMA YU-GI-OH
 //        Colección, sobres, duelos, trades,
 //        ranking, polvo, crafting
 //        API: YGOPRODeck (gratis)
@@ -210,15 +210,18 @@ function cardLine(c, idx) {
 }
 
 // ── Drop en grupos ────────────────────────────────────────────────────────────
+const _dropInFlight = new Set();
 async function tryYgoDrop(sock, from, isGroup) {
-  if (!isGroup) return false;
+  if (!isGroup || _dropInFlight.has(from)) return false;
   // Opt-in por grupo: solo hay drops si un admin hizo !ygodrop on (por defecto APAGADO)
   if ((db.getSettings(from) || {}).ygoDrop !== true) return false;
   const now = Date.now();
   if ((dropCooldown.get(from) || 0) + DROP_COOLDOWN_MS > now) return false;
   if (Math.random() > DROP_CHANCE) return false;
 
-  const card = await fetchRandomCard();
+  _dropInFlight.add(from);
+  let card;
+  try { card = await fetchRandomCard(); } finally { _dropInFlight.delete(from); }
   if (!card) return false;
   const rarity = assignRarity();
   dropCooldown.set(from, now);
